@@ -1,0 +1,316 @@
+/// Predefined common RFC 6838 / IANA media-type string constants and zero-allocation
+/// [[MediaType]] constructors.
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// Common Media-Type String Constants
+// ---------------------------------------------------------------------------
+
+/// `*/*`
+pub const STAR_STAR: str = "*/*"
+/// `text/plain`
+pub const TEXT_PLAIN: str = "text/plain"
+/// `text/plain; charset=UTF-8`
+pub const TEXT_PLAIN_UTF_8: str = "text/plain; charset=UTF-8"
+/// `text/html`
+pub const TEXT_HTML: str = "text/html"
+/// `text/html; charset=UTF-8`
+pub const TEXT_HTML_UTF_8: str = "text/html; charset=UTF-8"
+/// `text/css`
+pub const TEXT_CSS: str = "text/css"
+/// `text/csv`
+pub const TEXT_CSV: str = "text/csv"
+/// `text/javascript`
+pub const TEXT_JAVASCRIPT: str = "text/javascript"
+/// `text/markdown`
+pub const TEXT_MARKDOWN: str = "text/markdown"
+/// `text/xml`
+pub const TEXT_XML: str = "text/xml"
+/// `text/event-stream`
+pub const TEXT_EVENT_STREAM: str = "text/event-stream"
+/// `text/calendar`
+pub const TEXT_CALENDAR: str = "text/calendar"
+/// `text/vtt`
+pub const TEXT_VTT: str = "text/vtt"
+
+/// `application/json`
+pub const APPLICATION_JSON: str = "application/json"
+/// `application/ld+json`
+pub const APPLICATION_LD_JSON: str = "application/ld+json"
+/// `application/problem+json`
+pub const APPLICATION_PROBLEM_JSON: str = "application/problem+json"
+/// `application/problem+xml`
+pub const APPLICATION_PROBLEM_XML: str = "application/problem+xml"
+/// `application/xml`
+pub const APPLICATION_XML: str = "application/xml"
+/// `application/xhtml+xml`
+pub const APPLICATION_XHTML_XML: str = "application/xhtml+xml"
+/// `application/atom+xml`
+pub const APPLICATION_ATOM_XML: str = "application/atom+xml"
+/// `application/rss+xml`
+pub const APPLICATION_RSS_XML: str = "application/rss+xml"
+/// `application/octet-stream`
+pub const APPLICATION_OCTET_STREAM: str = "application/octet-stream"
+/// `application/pdf`
+pub const APPLICATION_PDF: str = "application/pdf"
+/// `application/wasm`
+pub const APPLICATION_WASM: str = "application/wasm"
+/// `application/x-www-form-urlencoded`
+pub const APPLICATION_WWW_FORM_URLENCODED: str = "application/x-www-form-urlencoded"
+/// `application/graphql`
+pub const APPLICATION_GRAPHQL: str = "application/graphql"
+/// `application/cbor`
+pub const APPLICATION_CBOR: str = "application/cbor"
+/// `application/gzip`
+pub const APPLICATION_GZIP: str = "application/gzip"
+/// `application/zip`
+pub const APPLICATION_ZIP: str = "application/zip"
+/// `application/zstd`
+pub const APPLICATION_ZSTD: str = "application/zstd"
+/// `application/yaml`
+pub const APPLICATION_YAML: str = "application/yaml"
+/// `application/toml`
+pub const APPLICATION_TOML: str = "application/toml"
+/// `application/sql`
+pub const APPLICATION_SQL: str = "application/sql"
+
+/// `image/png`
+pub const IMAGE_PNG: str = "image/png"
+/// `image/jpeg`
+pub const IMAGE_JPEG: str = "image/jpeg"
+/// `image/gif`
+pub const IMAGE_GIF: str = "image/gif"
+/// `image/webp`
+pub const IMAGE_WEBP: str = "image/webp"
+/// `image/avif`
+pub const IMAGE_AVIF: str = "image/avif"
+/// `image/svg+xml`
+pub const IMAGE_SVG_XML: str = "image/svg+xml"
+/// `image/x-icon`
+pub const IMAGE_X_ICON: str = "image/x-icon"
+/// `image/bmp`
+pub const IMAGE_BMP: str = "image/bmp"
+/// `image/tiff`
+pub const IMAGE_TIFF: str = "image/tiff"
+
+/// `multipart/form-data`
+pub const MULTIPART_FORM_DATA: str = "multipart/form-data"
+/// `multipart/mixed`
+pub const MULTIPART_MIXED: str = "multipart/mixed"
+/// `multipart/alternative`
+pub const MULTIPART_ALTERNATIVE: str = "multipart/alternative"
+/// `multipart/related`
+pub const MULTIPART_RELATED: str = "multipart/related"
+/// `multipart/byteranges`
+pub const MULTIPART_BYTERANGES: str = "multipart/byteranges"
+
+/// `audio/mpeg`
+pub const AUDIO_MPEG: str = "audio/mpeg"
+/// `audio/ogg`
+pub const AUDIO_OGG: str = "audio/ogg"
+/// `audio/wav`
+pub const AUDIO_WAV: str = "audio/wav"
+/// `audio/webm`
+pub const AUDIO_WEBM: str = "audio/webm"
+/// `audio/flac`
+pub const AUDIO_FLAC: str = "audio/flac"
+
+/// `video/mp4`
+pub const VIDEO_MP4: str = "video/mp4"
+/// `video/webm`
+pub const VIDEO_WEBM: str = "video/webm"
+/// `video/ogg`
+pub const VIDEO_OGG: str = "video/ogg"
+
+/// `font/woff`
+pub const FONT_WOFF: str = "font/woff"
+/// `font/woff2`
+pub const FONT_WOFF2: str = "font/woff2"
+/// `font/ttf`
+pub const FONT_TTF: str = "font/ttf"
+/// `font/otf`
+pub const FONT_OTF: str = "font/otf"
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation `MediaType` Constructors for Common IANA Types
+// ---------------------------------------------------------------------------
+
+/// `*/*`
+@inline(always)
+pub fn MediaType.star_star() -> MediaType from {} {
+    MediaType { ty: Name { raw: "*" }, subty: Name { raw: "*" }, suffix: .None, params_raw: "", parsed_len: 3u64, num_params: 0u64 }
+}
+
+/// `text/plain`
+@inline(always)
+pub fn MediaType.text_plain() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "plain" }, suffix: .None, params_raw: "", parsed_len: 10u64, num_params: 0u64 }
+}
+
+/// `text/html`
+@inline(always)
+pub fn MediaType.text_html() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "html" }, suffix: .None, params_raw: "", parsed_len: 9u64, num_params: 0u64 }
+}
+
+/// `text/css`
+@inline(always)
+pub fn MediaType.text_css() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "css" }, suffix: .None, params_raw: "", parsed_len: 8u64, num_params: 0u64 }
+}
+
+/// `text/csv`
+@inline(always)
+pub fn MediaType.text_csv() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "csv" }, suffix: .None, params_raw: "", parsed_len: 8u64, num_params: 0u64 }
+}
+
+/// `text/javascript`
+@inline(always)
+pub fn MediaType.text_javascript() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "javascript" }, suffix: .None, params_raw: "", parsed_len: 15u64, num_params: 0u64 }
+}
+
+/// `text/markdown`
+@inline(always)
+pub fn MediaType.text_markdown() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "markdown" }, suffix: .None, params_raw: "", parsed_len: 13u64, num_params: 0u64 }
+}
+
+/// `text/event-stream`
+@inline(always)
+pub fn MediaType.text_event_stream() -> MediaType from {} {
+    MediaType { ty: Name { raw: "text" }, subty: Name { raw: "event-stream" }, suffix: .None, params_raw: "", parsed_len: 17u64, num_params: 0u64 }
+}
+
+/// `application/json`
+@inline(always)
+pub fn MediaType.application_json() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "json" }, suffix: .None, params_raw: "", parsed_len: 16u64, num_params: 0u64 }
+}
+
+/// `application/ld+json`
+@inline(always)
+pub fn MediaType.application_ld_json() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "ld" }, suffix: .Some(Name { raw: "json" }), params_raw: "", parsed_len: 19u64, num_params: 0u64 }
+}
+
+/// `application/problem+json`
+@inline(always)
+pub fn MediaType.application_problem_json() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "problem" }, suffix: .Some(Name { raw: "json" }), params_raw: "", parsed_len: 24u64, num_params: 0u64 }
+}
+
+/// `application/xml`
+@inline(always)
+pub fn MediaType.application_xml() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "xml" }, suffix: .None, params_raw: "", parsed_len: 15u64, num_params: 0u64 }
+}
+
+/// `application/xhtml+xml`
+@inline(always)
+pub fn MediaType.application_xhtml_xml() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "xhtml" }, suffix: .Some(Name { raw: "xml" }), params_raw: "", parsed_len: 21u64, num_params: 0u64 }
+}
+
+/// `application/octet-stream`
+@inline(always)
+pub fn MediaType.application_octet_stream() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "octet-stream" }, suffix: .None, params_raw: "", parsed_len: 24u64, num_params: 0u64 }
+}
+
+/// `application/pdf`
+@inline(always)
+pub fn MediaType.application_pdf() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "pdf" }, suffix: .None, params_raw: "", parsed_len: 15u64, num_params: 0u64 }
+}
+
+/// `application/wasm`
+@inline(always)
+pub fn MediaType.application_wasm() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "wasm" }, suffix: .None, params_raw: "", parsed_len: 16u64, num_params: 0u64 }
+}
+
+/// `application/x-www-form-urlencoded`
+@inline(always)
+pub fn MediaType.application_www_form_urlencoded() -> MediaType from {} {
+    MediaType { ty: Name { raw: "application" }, subty: Name { raw: "x-www-form-urlencoded" }, suffix: .None, params_raw: "", parsed_len: 33u64, num_params: 0u64 }
+}
+
+/// `image/png`
+@inline(always)
+pub fn MediaType.image_png() -> MediaType from {} {
+    MediaType { ty: Name { raw: "image" }, subty: Name { raw: "png" }, suffix: .None, params_raw: "", parsed_len: 9u64, num_params: 0u64 }
+}
+
+/// `image/jpeg`
+@inline(always)
+pub fn MediaType.image_jpeg() -> MediaType from {} {
+    MediaType { ty: Name { raw: "image" }, subty: Name { raw: "jpeg" }, suffix: .None, params_raw: "", parsed_len: 10u64, num_params: 0u64 }
+}
+
+/// `image/gif`
+@inline(always)
+pub fn MediaType.image_gif() -> MediaType from {} {
+    MediaType { ty: Name { raw: "image" }, subty: Name { raw: "gif" }, suffix: .None, params_raw: "", parsed_len: 9u64, num_params: 0u64 }
+}
+
+/// `image/webp`
+@inline(always)
+pub fn MediaType.image_webp() -> MediaType from {} {
+    MediaType { ty: Name { raw: "image" }, subty: Name { raw: "webp" }, suffix: .None, params_raw: "", parsed_len: 10u64, num_params: 0u64 }
+}
+
+/// `image/avif`
+@inline(always)
+pub fn MediaType.image_avif() -> MediaType from {} {
+    MediaType { ty: Name { raw: "image" }, subty: Name { raw: "avif" }, suffix: .None, params_raw: "", parsed_len: 10u64, num_params: 0u64 }
+}
+
+/// `image/svg+xml`
+@inline(always)
+pub fn MediaType.image_svg_xml() -> MediaType from {} {
+    MediaType { ty: Name { raw: "image" }, subty: Name { raw: "svg" }, suffix: .Some(Name { raw: "xml" }), params_raw: "", parsed_len: 13u64, num_params: 0u64 }
+}
+
+/// `multipart/form-data`
+@inline(always)
+pub fn MediaType.multipart_form_data() -> MediaType from {} {
+    MediaType { ty: Name { raw: "multipart" }, subty: Name { raw: "form-data" }, suffix: .None, params_raw: "", parsed_len: 19u64, num_params: 0u64 }
+}
+
+/// Validate and construct a borrowed [[MediaType]] from raw `ty`, `subty`, and optional `suffix`.
+pub fn MediaType.from_parts(
+    ty: str,
+    subty: str,
+    suffix: Option<str>,
+) -> MediaType from { ty, subty, suffix } fails { MediaTypeError } {
+    if !is_restricted_name(ty) {
+        fail .InvalidTypeName
+    }
+    if !is_restricted_name(subty) {
+        fail .InvalidSubtypeName
+    }
+    let sfx: Option<Name> = match suffix {
+        .Some(s) => {
+            if !is_restricted_name(s) {
+                fail .InvalidSuffix
+            }
+            .Some(Name.new_unchecked(s))
+        },
+        .None => .None,
+    }
+    let base: u64 = ty.len() + 1u64 + subty.len()
+    let plen: u64 = match suffix {
+        .Some(s) => base + 1u64 + s.len(),
+        .None => base,
+    }
+    MediaType {
+        ty: Name.new_unchecked(ty),
+        subty: Name.new_unchecked(subty),
+        suffix: sfx,
+        params_raw: "",
+        parsed_len: plen,
+        num_params: 0u64,
+    }
+}

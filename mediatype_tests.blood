@@ -1,0 +1,812 @@
+/// Comprehensive unit & upstream parity test suite for `mediatype` (`v0.1.0`),
+/// porting all tests from `mediatype 0.23.0` (`parse.rs`, `value.rs`,
+/// `media_type.rs`, `media_type_buf.rs`, `media_type_list.rs`, `params.rs`,
+/// `lib.rs`, `README.md`) plus RFC 6838 / RFC 9110 edge cases, LUT verification,
+/// and zero-allocation slice formatting.
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// 1. LUT & Nibble-Table Exhaustive Verification (All 256 Byte Values)
+// ---------------------------------------------------------------------------
+
+test "lut_restricted_char_and_nibble_exact_all_256_bytes" {
+    let valid_count: u64 = 0u64
+    for i in 0..256 {
+        let b: u8 = i.to_u8()
+        let expected: bool = (b >= 0x30u8 && b <= 0x39u8)
+            || (b >= 0x41u8 && b <= 0x5Au8)
+            || (b >= 0x61u8 && b <= 0x7Au8)
+            || b == 0x21u8 // '!'
+            || b == 0x23u8 // '#'
+            || b == 0x24u8 // '$'
+            || b == 0x25u8 // '%'
+            || b == 0x26u8 // '&'
+            || b == 0x27u8 // '\''
+            || b == 0x2Au8 // '*'
+            || b == 0x2Bu8 // '+'
+            || b == 0x2Du8 // '-'
+            || b == 0x2Eu8 // '.'
+            || b == 0x5Eu8 // '^'
+            || b == 0x5Fu8 // '_'
+        assert is_restricted_char(b) == expected
+        let nib_hit: bool = (RESTRICTED_NIBBLE_LO[(b & 0x0Fu8).to_u64()] & ASCII_NIBBLE_HI[(b >> 4u8).to_u64()]) != 0u8
+        assert nib_hit == expected
+        if expected {
+            valid_count += 1u64
+        }
+        // RFC 9110 tchar extras (` | ~) are NOT RFC 6838 / mediatype 0.23.0 restricted chars
+        if b == 0x60u8 || b == 0x7Cu8 || b == 0x7Eu8 {
+            assert !is_restricted_char(b)
+        }
+    }
+    assert valid_count == 74u64
+}
+
+test "lut_restricted_first_char_ows_and_lower_all_256_bytes" {
+    let first_count: u64 = 0u64
+    let ows_count: u64 = 0u64
+    for i in 0..256 {
+        let b: u8 = i.to_u8()
+        let exp_first: bool = (b >= 0x30u8 && b <= 0x39u8)
+            || (b >= 0x41u8 && b <= 0x5Au8)
+            || (b >= 0x61u8 && b <= 0x7Au8)
+            || b == 0x2Au8
+        assert is_restricted_first_char(b) == exp_first
+        if exp_first {
+            first_count += 1u64
+        }
+        let exp_ows: bool = b == 0x20u8 || b == 0x09u8
+        assert is_ows(b) == exp_ows
+        if exp_ows {
+            ows_count += 1u64
+        }
+        let exp_lo: u8 = if b >= 0x41u8 && b <= 0x5Au8 { b + 32u8 } else { b }
+        assert ascii_lower(b) == exp_lo
+        let exp_qstop: bool = b == 0x22u8 || b == 0x5Cu8 || b == 0x0Au8 || b == 0x0Du8
+        let qstop: bool = (QUOTE_STOP_NIBBLE_LO[(b & 0x0Fu8).to_u64()] & ASCII_NIBBLE_HI[(b >> 4u8).to_u64()]) != 0u8
+        assert qstop == exp_qstop
+    }
+    assert first_count == 63u64
+    assert ows_count == 2u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. Upstream `parse.rs` Tests (Valid, Errors, CRLF Filter, Boundaries)
+// ---------------------------------------------------------------------------
+
+priv fn parse_to_str(s: str) -> Result<str, MediaTypeError> {
+    let mt: MediaType = match try MediaType.parse(s) {
+        .Ok(m) => m,
+        .Err(e) => return .Err(e),
+    }
+    .Ok(mt.to_str())
+}
+
+test "upstream_parse_valid_cases" {
+    assert parse_to_str("*/*") == .Ok("*/*")
+    assert parse_to_str("text/plain") == .Ok("text/plain")
+    assert parse_to_str("text/plain;") == .Ok("text/plain")
+    assert parse_to_str("image/svg+xml") == .Ok("image/svg+xml")
+    assert parse_to_str("image/svg+x") == .Ok("image/svg+x")
+    assert parse_to_str("a/b+c+d") == .Ok("a/b+c+d")
+    assert parse_to_str("image/svg+xml;") == .Ok("image/svg+xml")
+    assert parse_to_str("image/svg+xml; charset=UTF-8") == .Ok("image/svg+xml; charset=UTF-8")
+    assert parse_to_str("image/svg+xml; charset=UTF-8;") == .Ok("image/svg+xml; charset=UTF-8")
+    assert parse_to_str("image/svg+xml; charset=US-ASCII; charset=UTF-8;") == .Ok("image/svg+xml; charset=US-ASCII; charset=UTF-8")
+    assert parse_to_str("image/svg+xml; charset=US-ASCII; hello=WORLD; charset=UTF-8;") == .Ok("image/svg+xml; charset=US-ASCII; hello=WORLD; charset=UTF-8")
+    assert parse_to_str("image/svg+xml    ; charset=UTF-8   ") == .Ok("image/svg+xml; charset=UTF-8")
+    assert parse_to_str("image/svg+xml; charset=\"UTF-8\"") == .Ok("image/svg+xml; charset=\"UTF-8\"")
+    assert parse_to_str("image/svg+xml; charset=\"UT\\\"F-8\"") == .Ok("image/svg+xml; charset=\"UT\\\"F-8\"")
+    assert parse_to_str("multipart/form-data ; boundary=--boundary13234") == .Ok("multipart/form-data; boundary=--boundary13234")
+}
+
+test "upstream_parse_long_ows_and_max_name_length_127" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
+    b.push_str("text/plain;")
+    let spaces: u64 = 65535u64 - 2u64 - 10u64
+    let i: u64 = 0u64
+    while i < spaces {
+        b.push_byte(0x20u8)
+        i += 1u64
+    }
+    let long_ws: str = b.into_str_lossy()
+    assert parse_to_str(long_ws) == .Ok("text/plain")
+
+    // Exact 127-byte type, subtype, and suffix (RFC 6838 §4.2 limit)
+    let nb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(127u64)
+    let k: u64 = 0u64
+    while k < MAX_NAME_LENGTH {
+        nb.push_byte(0x61u8) // 'a'
+        k += 1u64
+    }
+    let long_name: str = nb.into_str_lossy()
+    let full: str = "$long_name/$long_name+$long_name"
+    assert parse_to_str(full) == .Ok(full.clone())
+
+    let mt: MediaType = MediaType.parse(full)?
+    assert mt.ty.len() == 127u64
+    assert mt.subty.len() == 127u64
+    assert mt.suffix is .Some(sf) && sf.len() == 127u64
+}
+
+test "upstream_parse_error_cases" {
+    assert parse_to_str("") == .Err(.InvalidTypeName)
+    assert parse_to_str("textplain") == .Err(.InvalidTypeName)
+    assert parse_to_str("text//plain") == .Err(.InvalidSubtypeName)
+    assert parse_to_str(" text/plain") == .Err(.InvalidTypeName)
+    assert parse_to_str("text/plain; charsetUTF-8") == .Err(.InvalidParams)
+    assert parse_to_str("text/plain;;") == .Err(.InvalidParams)
+    assert parse_to_str("text/plain;;;") == .Err(.InvalidParams)
+    assert parse_to_str("text/plain; charset=\"UTF-8") == .Err(.InvalidParamValue)
+    assert parse_to_str("text/plain; charset==UTF-8") == .Err(.InvalidParams)
+    assert parse_to_str("text/plain; \r\n charset=UTF-8;") == .Err(.InvalidParamName)
+
+    // Type exceeding 127 bytes
+    let tb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(140u64)
+    let i: u64 = 0u64
+    while i < 128u64 {
+        tb.push_byte(0x74u8) // 't'
+        i += 1u64
+    }
+    tb.push_str("/plain")
+    let long_ty: str = tb.into_str_lossy()
+    assert parse_to_str(long_ty) == .Err(.InvalidTypeName)
+
+    // Multibyte Unicode in type and param name
+    assert parse_to_str("a\u{FFFF}/plain") == .Err(.InvalidTypeName)
+    assert parse_to_str("текст/plain") == .Err(.InvalidTypeName)
+    assert parse_to_str("text/plain; кодування=UTF-8") == .Err(.InvalidParamName)
+}
+
+test "upstream_parse_quoted_value_ctl_filter_crlf_defense" {
+    // HTAB is allowed in qdtext (RFC 7230 §3.2.6 / RFC 9110 §5.6.4)
+    assert parse_to_str("text/plain; x=\"foo\tbar\"") == .Ok("text/plain; x=\"foo\tbar\"")
+    // SP is valid qdtext
+    assert parse_to_str("text/plain; x=\"foo bar\"") == .Ok("text/plain; x=\"foo bar\"")
+    // Regular VCHAR quoted value
+    assert parse_to_str("text/plain; charset=\"UTF-8\"") == .Ok("text/plain; charset=\"UTF-8\"")
+    // Raw CR rejected (CRLF-injection defense)
+    assert parse_to_str("text/plain; x=\"foo\rbar\"") == .Err(.InvalidParamValue)
+    // Raw LF rejected
+    assert parse_to_str("text/plain; x=\"foo\nbar\"") == .Err(.InvalidParamValue)
+    // Raw CRLF rejected
+    assert parse_to_str("text/plain; x=\"foo\r\nbar\"") == .Err(.InvalidParamValue)
+}
+
+test "parse_suffix_and_edge_semantics_parity" {
+    // Multi-plus splits on LAST '+' (a/b+c+d -> subty="b+c", suffix=Some("d"))
+    let m1: MediaType = MediaType.parse("a/b+c+d")?
+    assert m1.ty.as_str() == "a"
+    assert m1.subty.as_str() == "b+c"
+    assert m1.suffix is .Some(sf) && sf.as_str() == "d"
+
+    // Standard structured syntax suffixes
+    let ld: MediaType = MediaType.parse("application/ld+json")?
+    assert ld.ty.eq_str("application")
+    assert ld.subty.eq_str("ld")
+    assert ld.suffix is .Some(sf2) && sf2.eq_str("json")
+
+    let vnd: MediaType = MediaType.parse("application/vnd.openstreetmap.data+xml")?
+    assert vnd.subty.as_str() == "vnd.openstreetmap.data"
+    assert vnd.suffix is .Some(sf3) && sf3.as_str() == "xml"
+
+    // Trailing '+' leaves '+' for params parser -> InvalidParams (matches mediatype 0.23.0!)
+    assert parse_to_str("image/svg+") == .Err(.InvalidParams)
+    assert parse_to_str("image/svg+; charset=UTF-8") == .Err(.InvalidParams)
+
+    // Invalid suffix starting with non-alnum non-'*' -> InvalidSuffix
+    assert parse_to_str("image/svg+-xml") == .Err(.InvalidSuffix)
+    assert parse_to_str("image/svg+.xml") == .Err(.InvalidSuffix)
+
+    // Empty subtype before '+' -> InvalidSubtypeName
+    assert parse_to_str("image/+xml") == .Err(.InvalidSubtypeName)
+
+    // Subtype > 127 bytes -> InvalidSubtypeName; Suffix > 127 bytes -> InvalidSuffix
+    let b128: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    let i: u64 = 0u64
+    while i < 128u64 {
+        b128.push_byte(0x62u8)
+        i += 1u64
+    }
+    let s128: str = b128.into_str_lossy()
+    assert parse_to_str("text/$s128") == .Err(.InvalidSubtypeName)
+    assert parse_to_str("text/plain+$s128") == .Err(.InvalidSuffix)
+
+    // Empty unquoted value and empty quoted value both parse (matching mediatype 0.23.0)
+    let m_empty_u: MediaType = MediaType.parse("text/plain; a=")?
+    assert m_empty_u.get_param_str("a") is .Some(vu) && vu.as_str() == "" && vu.unquoted() == ""
+    let m_empty_q: MediaType = MediaType.parse("text/plain; a=\"\"")?
+    assert m_empty_q.get_param_str("a") is .Some(vq) && vq.as_str() == "\"\"" && vq.unquoted() == ""
+    assert m_empty_u == m_empty_q
+
+    // Semicolon inside quoted value does not split params
+    let m_semi: MediaType = MediaType.parse("text/plain; msg=\"a;b=c\"; k=v")?
+    assert m_semi.param_count() == 2u64
+    assert m_semi.get_param_str("msg") is .Some(vm) && vm.eq_unquoted("a;b=c")
+    assert m_semi.get_param_str("k") is .Some(vk) && vk.eq_unquoted("v")
+
+    // Escaped trailing backslash (unterminated) -> InvalidParamValue
+    assert parse_to_str("text/plain; a=\"abc\\\"") == .Err(.InvalidParamValue)
+    // Extra trailing junk after quoted value -> InvalidParams
+    assert parse_to_str("text/plain; a=\"abc\"def") == .Err(.InvalidParams)
+    // Whitespace before '=' in param name -> InvalidParamName
+    assert parse_to_str("text/plain; a =b") == .Err(.InvalidParamName)
+    // Whitespace after '=' in unquoted param value -> InvalidParams
+    assert parse_to_str("text/plain; a= b") == .Err(.InvalidParams)
+    // Empty param name -> InvalidParamName
+    assert parse_to_str("text/plain; =b") == .Err(.InvalidParamName)
+    // Double semicolon followed by param -> InvalidParamName (key is "; a")
+    assert parse_to_str("text/plain; ; a=b") == .Err(.InvalidParamName)
+    // Escaped CR/LF inside quoted string (backslash escapes next char) is accepted per upstream
+    let m_escn: MediaType = MediaType.parse("text/plain; a=\"foo\\\nbar\"")?
+    assert m_escn.get_param_str("a") is .Some(vn) && vn.eq_unquoted("foo\nbar")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Upstream `name.rs` & `value.rs` Tests
+// ---------------------------------------------------------------------------
+
+test "name_validation_case_insensitive_eq_ord_hash" {
+    assert Name.new("").is_none()
+    assert Name.new("-bad").is_none()
+    assert Name.new(".bad").is_none()
+    assert Name.new("a/b").is_none()
+    assert Name.new("a b").is_none()
+    assert Name.new("text`").is_none()
+    assert Name.new("text|a").is_none()
+    assert Name.new("text~a").is_none()
+
+    let .Some(n_star) = Name.new("*") else { assert false; return }
+    assert n_star.as_str() == "*"
+
+    let .Some(n_lo) = Name.new("text") else { assert false; return }
+    let .Some(n_hi) = Name.new("TEXT") else { assert false; return }
+    let .Some(n_mi) = Name.new("Text") else { assert false; return }
+    assert n_lo == n_hi
+    assert n_hi == n_mi
+    assert n_lo.eq_str("TeXt")
+    assert std.Hash.hash(n_lo) == std.Hash.hash(n_hi)
+    assert std.Hash.hash(n_lo) == std.Hash.hash(n_mi)
+    assert std.Ord.cmp(n_lo, n_hi) == .Equal
+
+    let .Some(n_app) = Name.new("application") else { assert false; return }
+    assert std.Ord.cmp(n_app, n_hi) == .Less
+    assert std.Ord.cmp(n_hi, n_app) == .Greater
+}
+
+test "upstream_value_unquoted_and_quote_parity" {
+    // Upstream doc & unit tests in value.rs
+    let .Some(utf8) = Value.new("UTF-8") else { assert false; return }
+    let .Some(utf8_q) = Value.new("\"UTF-8\"") else { assert false; return }
+    assert utf8 == utf8_q
+    assert std.Hash.hash(utf8) == std.Hash.hash(utf8_q)
+    assert std.Ord.cmp(utf8, utf8_q) == .Equal
+    assert utf8_q.as_str() == "\"UTF-8\""
+    assert utf8_q.unquoted() == "UTF-8"
+    assert utf8_q.is_quoted()
+    assert !utf8.is_quoted()
+
+    let .Some(dq) = Value.new("\" \\\" \"") else { assert false; return }
+    assert dq.as_str() == "\" \\\" \""
+    assert dq.unquoted() == " \" "
+    assert dq.eq_unquoted(" \" ")
+
+    let .Some(v1) = Value.new("\"\\a\\\\\"") else { assert false; return }
+    assert v1.unquoted() == "a\\"
+    let .Some(v2) = Value.new("\"\\\"\"") else { assert false; return }
+    assert v2.unquoted() == "\""
+    let .Some(v3) = Value.new("\"\\a\\b\\c\"") else { assert false; return }
+    assert v3.unquoted() == "abc"
+    let .Some(v4) = Value.new("\" \\\"What's wrong\\?\\\" \"") else { assert false; return }
+    assert v4.unquoted() == " \"What's wrong?\" "
+
+    // Value.new edge cases matching value.rs:36-43
+    assert Value.new("").is_some()
+    assert Value.new("\"\"").is_none() // quoted.len() == 1 (not > 1) in mediatype 0.23.0!
+    assert Value.new("\"").is_none()
+    assert Value.new("\"unclosed").is_none()
+    assert Value.new("\"a\"extra").is_none()
+    assert Value.new("\"a\nb\"").is_none()
+    assert Value.new("\"a\rb\"").is_none()
+    assert Value.new("bad space").is_none()
+    assert Value.new("\"a\"").is_some()
+
+    // Value.quote parity with value.rs:87-92
+    assert Value.quote("") == ""
+    assert Value.quote("UTF-8") == "UTF-8"
+    assert Value.quote("Hello world!") == "\"Hello world!\""
+    assert Value.quote(" \"What's wrong?\" ") == "\" \\\"What's wrong\\?\\\" \""
+
+    // Multi-byte UTF-8 quoting escapes once per Unicode scalar, matching Rust chars()
+    let q_utf8: str = Value.quote("café")
+    assert q_utf8 == "\"caf\\é\""
+    let .Some(vq_utf8) = Value.new(q_utf8) else { assert false; return }
+    assert vq_utf8.unquoted() == "café"
+    assert vq_utf8.eq_unquoted("café")
+
+    // Case-sensitivity of Value comparisons
+    let .Some(up) = Value.new("UTF-8") else { assert false; return }
+    let .Some(lo) = Value.new("utf-8") else { assert false; return }
+    assert up != lo
+    assert std.Ord.cmp(up, lo) == .Less
+}
+
+test "value_unquoted_into_and_quote_into_buffers" {
+    let out: [u8; 64] = [0u8; 64]
+    let .Some(v) = Value.new("\" \\\"What's wrong\\?\\\" \"") else { assert false; return }
+    let n: u64 = v.unquoted_into(mut out)?
+    assert std.bytes.eq(out[0u64..n], " \"What's wrong?\" ")
+
+    // BufferTooSmall error reporting
+    let tiny: [u8; 4] = [0u8; 4]
+    assert (try v.unquoted_into(mut tiny)).is_err()
+
+    let qn: u64 = Value.quote_into(" \"What's wrong?\" ", mut out)?
+    assert std.bytes.eq(out[0u64..qn], "\" \\\"What's wrong\\?\\\" \"")
+    assert (try Value.quote_into("Hello world!", mut tiny)).is_err()
+}
+
+// ---------------------------------------------------------------------------
+// 4. Upstream `media_type.rs` Tests
+// ---------------------------------------------------------------------------
+
+test "upstream_media_type_to_str_and_display" {
+    assert MediaType.star_star().to_str() == "*/*"
+    assert MediaType.text_plain().to_str() == "text/plain"
+    assert MediaType.image_svg_xml().to_str() == "image/svg+xml"
+    assert MediaType.parse("text/plain; charset=UTF-8")?.to_str() == "text/plain; charset=UTF-8"
+    assert MediaType.parse("image/svg+xml; charset=UTF-8")?.to_str() == "image/svg+xml; charset=UTF-8"
+
+    let s: str = ""
+    std.Show.show(MediaType.image_svg_xml(), mut s)
+    assert s == "image/svg+xml"
+}
+
+test "upstream_media_type_get_param_and_params_iter" {
+    assert MediaType.text_plain().get_param(Name.new_unchecked(mediatype.names.CHARSET)).is_none()
+
+    let tp: MediaType = MediaType.parse("text/plain; charset=UTF-8")?
+    assert tp.get_param(Name.new_unchecked(mediatype.names.CHARSET)) == .Some(Value.new_unchecked(mediatype.values.UTF_8))
+
+    let dup: MediaType = MediaType.parse("image/svg+xml; charset=UTF-8; HELLO=WORLD; HELLO=world")?
+    assert dup.param_count() == 3u64
+    let .Some(hello_name) = Name.new("hello") else { assert false; return }
+    assert dup.get_param(hello_name) == .Some(Value.new_unchecked("world"))
+
+    // Iterate all 3 params in original order
+    let it: ParamsIter = dup.params()
+    let .Some(p0) = it.next() else { assert false; return }
+    assert p0.name.as_str() == "charset" && p0.value.as_str() == "UTF-8"
+    let .Some(p1) = it.next() else { assert false; return }
+    assert p1.name.as_str() == "HELLO" && p1.value.as_str() == "WORLD"
+    let .Some(p2) = it.next() else { assert false; return }
+    assert p2.name.as_str() == "HELLO" && p2.value.as_str() == "world"
+    assert it.next().is_none()
+}
+
+test "upstream_media_type_cmp_and_hash" {
+    let a1: MediaType = MediaType.parse("text/plain")?
+    let b1: MediaType = MediaType.parse("TEXT/PLAIN")?
+    assert a1 == b1
+    assert std.Hash.hash(a1) == std.Hash.hash(b1)
+
+    let a2: MediaType = MediaType.parse("image/svg+xml; charset=UTF-8")?
+    let b2: MediaType = MediaType.parse("IMAGE/SVG+XML; CHARSET=UTF-8")?
+    assert a2 == b2
+    assert std.Hash.hash(a2) == std.Hash.hash(b2)
+
+    // Case-insensitive names, order-independent params
+    let a3: MediaType = MediaType.parse("image/svg+xml; hello=WORLD; charset=UTF-8")?
+    let b3: MediaType = MediaType.parse("IMAGE/SVG+XML; CHARSET=\"UTF-8\"; HELLO=WORLD")?
+    assert a3 == b3
+    assert std.Hash.hash(a3) == std.Hash.hash(b3)
+
+    // Duplicate parameter names: last value wins in both Eq and Hash
+    let dup1: MediaType = MediaType.parse("image/svg+xml; charset=US-ASCII; charset=UTF-8")?
+    let dup2: MediaType = MediaType.parse("image/svg+xml; charset=UTF-8")?
+    assert dup1 == dup2
+    assert std.Hash.hash(dup1) == std.Hash.hash(dup2)
+
+    // Case-sensitive parameter values must NOT be equal
+    let lower_val: MediaType = MediaType.parse("text/plain; charset=utf-8")?
+    let upper_val: MediaType = MediaType.parse("text/plain; charset=UTF-8")?
+    assert lower_val != upper_val
+
+    // Essence comparison
+    assert a2.essence() == MediaType.image_svg_xml()
+    assert a1.essence() == MediaType.text_plain()
+}
+
+// ---------------------------------------------------------------------------
+// 5. Upstream `media_type_buf.rs` Tests (Owned, Mutations, Canonicalize, Map)
+// ---------------------------------------------------------------------------
+
+test "upstream_media_type_buf_from_parts_and_as_str" {
+    let p_cs: Param = Param {
+        name: Name.new_unchecked(mediatype.names.CHARSET),
+        value: Value.new_unchecked(mediatype.values.UTF_8),
+    }
+    let buf: MediaTypeBuf = MediaTypeBuf.from_parts(
+        Name.new_unchecked(mediatype.names.IMAGE),
+        Name.new_unchecked(mediatype.names.SVG),
+        .Some(Name.new_unchecked(mediatype.names.XML)),
+        [p_cs],
+    )
+    assert buf.to_str() == "image/svg+xml; charset=UTF-8"
+    assert buf.as_str() == "image/svg+xml; charset=UTF-8"
+
+    // Trailing ';' and OWS are stripped from as_str() (matching mediatype 0.23.0)
+    let trimmed: MediaTypeBuf = MediaTypeBuf.parse("IMAGE/SVG+XML;         CHARSET=UTF-8;     ")?
+    assert trimmed.as_str() == "IMAGE/SVG+XML;         CHARSET=UTF-8"
+    assert trimmed.to_str() == "IMAGE/SVG+XML; CHARSET=UTF-8"
+
+    let no_param_trail: MediaTypeBuf = MediaTypeBuf.parse("text/plain;   ")?
+    assert no_param_trail.as_str() == "text/plain"
+}
+
+test "upstream_media_type_buf_get_param_essence_and_canonicalize" {
+    let b0: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml")?
+    assert b0.get_param(Name.new_unchecked(mediatype.names.CHARSET)).is_none()
+
+    let b1: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml; charset=UTF-8")?
+    assert b1.get_param(Name.new_unchecked(mediatype.names.CHARSET)) == .Some(Value.new_unchecked(mediatype.values.UTF_8))
+
+    let b2: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml; charset=UTF-8; HELLO=WORLD; HELLO=world")?
+    assert b2.get_param_str("hello") == .Some(Value.new_unchecked("world"))
+
+    // Essence tests (media_type_buf.rs:323-352)
+    assert MediaTypeBuf.parse("image/svg+xml")?.essence().to_str() == "image/svg+xml"
+    assert MediaTypeBuf.parse("image/svg+xml;  ")?.essence().to_str() == "image/svg+xml"
+    assert MediaTypeBuf.parse("image/svg+xml; charset=UTF-8")?.essence().to_str() == "image/svg+xml"
+    assert MediaTypeBuf.parse("image/svg+xml  ; charset=UTF-8")?.essence().to_str() == "image/svg+xml"
+    // Essence preserves original case
+    assert MediaTypeBuf.parse("IMAGE/SVG+XML; charset=UTF-8")?.essence().to_str() == "IMAGE/SVG+XML"
+
+    // Canonicalize test (media_type_buf.rs:355-363)
+    let raw: MediaTypeBuf = MediaTypeBuf.parse("IMAGE/SVG+XML;         CHARSET=UTF-8;     ")?
+    let canon: MediaTypeBuf = raw.canonicalize()
+    assert canon.to_str() == "image/svg+xml; charset=UTF-8"
+    assert canon.as_str() == "image/svg+xml; charset=UTF-8"
+    assert canon == raw
+    assert std.Hash.hash(canon) == std.Hash.hash(raw)
+}
+
+test "upstream_write_params_set_remove_clear_and_components" {
+    // params.rs:88-98: set_param removes duplicates and appends at end
+    let tp: MediaTypeBuf = MediaTypeBuf.parse("text/plain; charset=UTF-8; charset=US-ASCII; format=fixed")?
+    tp.set_param(Name.new_unchecked(mediatype.names.CHARSET), Value.new_unchecked(mediatype.values.UTF_8))
+    assert tp.to_str() == "text/plain; format=fixed; charset=UTF-8"
+
+    // media_type.rs:289-304
+    let m1: MediaTypeBuf = MediaTypeBuf.parse("text/plain; charset=UTF-8")?
+    let .Some(lo_utf8) = Value.new("utf-8") else { assert false; return }
+    m1.set_param(Name.new_unchecked(mediatype.names.CHARSET), lo_utf8)
+    assert m1.to_str() == "text/plain; charset=utf-8"
+
+    let .Some(alice) = Name.new("ALICE") else { assert false; return }
+    let .Some(bob) = Value.new("bob") else { assert false; return }
+    m1.set_param(alice, bob)
+    m1.set_param(alice, bob)
+    assert m1.to_str() == "text/plain; charset=utf-8; ALICE=bob"
+
+    // media_type.rs:307-316: remove_params removes all case-insensitive matches
+    let m2: MediaTypeBuf = MediaTypeBuf.parse("text/plain; charset=UTF-8")?
+    m2.remove_params(Name.new_unchecked(mediatype.names.CHARSET))
+    assert m2.to_str() == "text/plain"
+
+    let m3: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml; hello=WORLD; charset=UTF-8; HELLO=WORLD")?
+    let .Some(hello) = Name.new("hello") else { assert false; return }
+    m3.remove_params(hello)
+    assert m3.to_str() == "image/svg+xml; charset=UTF-8"
+
+    // media_type.rs:319-323: clear_params
+    let m4: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml; charset=UTF-8; HELLO=WORLD")?
+    m4.clear_params()
+    assert m4.to_str() == "image/svg+xml"
+
+    // Component mutations (media_type.rs:13-26)
+    let mp: MediaTypeBuf = MediaTypeBuf.new(
+        Name.new_unchecked(mediatype.names.MULTIPART),
+        Name.new_unchecked(mediatype.names.FORM_DATA),
+    )
+    let .Some(bnd) = Value.new("dyEV84n7XNJ") else { assert false; return }
+    mp.set_param(Name.new_unchecked(mediatype.names.BOUNDARY), bnd)
+    assert mp.to_str() == "multipart/form-data; boundary=dyEV84n7XNJ"
+    mp.set_subty(Name.new_unchecked(mediatype.names.RELATED))
+    assert mp.to_str() == "multipart/related; boundary=dyEV84n7XNJ"
+    mp.set_suffix(.Some(Name.new_unchecked(mediatype.names.XML)))
+    assert mp.to_str() == "multipart/related+xml; boundary=dyEV84n7XNJ"
+    mp.set_ty(Name.new_unchecked(mediatype.names.APPLICATION))
+    assert mp.to_str() == "application/related+xml; boundary=dyEV84n7XNJ"
+    mp.set_suffix(.None)
+    assert mp.to_str() == "application/related; boundary=dyEV84n7XNJ"
+}
+
+test "upstream_media_type_buf_cmp_hash_and_secure_map" {
+    let b1: MediaTypeBuf = MediaTypeBuf.parse("text/plain")?
+    let b2: MediaTypeBuf = MediaTypeBuf.parse("TEXT/PLAIN")?
+    assert b1 == b2
+    assert std.Hash.hash(b1) == std.Hash.hash(b2)
+
+    let b3: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml; charset=UTF-8")?
+    let b4: MediaTypeBuf = MediaTypeBuf.parse("IMAGE/SVG+XML; CHARSET=UTF-8")?
+    let b5: MediaTypeBuf = MediaTypeBuf.parse("image/svg+xml; charset=US-ASCII; charset=UTF-8")?
+    assert b3 == b4
+    assert b3 == b5
+    assert std.Hash.hash(b3) == std.Hash.hash(b4)
+    assert std.Hash.hash(b3) == std.Hash.hash(b5)
+
+    // Cross-type MediaTypeBuf vs MediaType hash and equality consistency
+    let mref: MediaType = MediaType.parse("IMAGE/SVG+XML; CHARSET=\"UTF-8\"")?
+    assert b3.eq_ref(mref)
+    assert std.Hash.hash(b3) == std.Hash.hash(mref)
+
+    // Works as key in both Map and HashDoS-resistant std.SecureMap with case-insensitive lookup
+    let m: Map<MediaTypeBuf, u64> = Map.new()
+    m.insert(b3.clone(), 99u64)
+    assert m.get_view(b4) is .Some(mv1) && mv1 == 99u64
+    assert m.get_view(b5) is .Some(mv2) && mv2 == 99u64
+
+    let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([
+        1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+        9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+    ])
+    let sm: std.SecureMap<MediaTypeBuf, u64> = std.SecureMap.with_key(key)
+    sm.insert(move b3, 42u64)
+    assert sm.get_view(b4) is .Some(val1) && val1 == 42u64
+    assert sm.get_view(b5) is .Some(val2) && val2 == 42u64
+}
+
+// ---------------------------------------------------------------------------
+// 6. Upstream `media_type_list.rs` Tests
+// ---------------------------------------------------------------------------
+
+test "upstream_media_type_list_empty_and_invalid" {
+    let l1: MediaTypeList = MediaTypeList.new("")
+    assert l1.next().is_none()
+    let l2: MediaTypeList = MediaTypeList.new("   \t   ")
+    assert l2.next().is_none()
+
+    let l3: MediaTypeList = MediaTypeList.new(",,,")
+    assert l3.next() is .Some(.Err(.InvalidTypeName))
+    assert l3.next() is .Some(.Err(.InvalidTypeName))
+    assert l3.next() is .Some(.Err(.InvalidTypeName))
+    assert l3.next().is_none()
+}
+
+test "upstream_media_type_list_simple_and_params" {
+    let l1: MediaTypeList = MediaTypeList.new("text/html")
+    assert l1.next() is .Some(.Ok(m1)) && m1 == MediaType.text_html()
+    assert l1.next().is_none()
+
+    let l2: MediaTypeList = MediaTypeList.new("image/*")
+    assert l2.next() is .Some(.Ok(m2)) && m2 == MediaType.parse("image/*")?
+    assert l2.next().is_none()
+
+    let l3: MediaTypeList = MediaTypeList.new("text/html, image/*, */*")
+    assert l3.next() is .Some(.Ok(a)) && a == MediaType.parse("text/html")?
+    assert l3.next() is .Some(.Ok(b)) && b == MediaType.parse("image/*")?
+    assert l3.next() is .Some(.Ok(c)) && c == MediaType.parse("*/*")?
+    assert l3.next().is_none()
+
+    let l4: MediaTypeList = MediaTypeList.new(
+        "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8",
+    )
+    assert l4.next() is .Some(.Ok(x0)) && x0 == MediaType.parse("text/html")?
+    assert l4.next() is .Some(.Ok(x1)) && x1 == MediaType.parse("application/xhtml+xml")?
+    assert l4.next() is .Some(.Ok(x2)) && x2 == MediaType.parse("application/xml;q=0.9")?
+    assert l4.next() is .Some(.Ok(x3)) && x3 == MediaType.parse("*/*;q=0.8")?
+    assert l4.next().is_none()
+}
+
+test "upstream_media_type_list_quoted_escaped_and_size_hint" {
+    let lq: MediaTypeList = MediaTypeList.new(
+        "text/html; message=\"Hello, world!\", application/xhtml+xml; message=\"Hello, world?\"",
+    )
+    let .Some(.Ok(m1)) = lq.next() else { assert false; return }
+    assert m1 == MediaType.parse("text/html; message=\"Hello, world!\"")?
+    let it1: ParamsIter = m1.params()
+    let .Some(p1) = it1.next() else { assert false; return }
+    assert p1.value.unquoted() == "Hello, world!"
+
+    let .Some(.Ok(m2)) = lq.next() else { assert false; return }
+    assert m2 == MediaType.parse("application/xhtml+xml; message=\"Hello, world?\"")?
+    let it2: ParamsIter = m2.params()
+    let .Some(p2) = it2.next() else { assert false; return }
+    assert p2.value.unquoted() == "Hello, world?"
+    assert lq.next().is_none()
+
+    let lesc: MediaTypeList = MediaTypeList.new("image/svg+xml; charset=\"UT\\\"F-8\"")
+    assert lesc.next() is .Some(.Ok(me)) && me == MediaType.parse("image/svg+xml; charset=\"UT\\\"F-8\"")?
+    assert lesc.next().is_none()
+
+    // size_hint parity (media_type_list.rs:179-190)
+    assert MediaTypeList.new("").size_hint() == (0u64, 1u64)
+    assert MediaTypeList.new("text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8").size_hint() == (0u64, 4u64)
+    assert MediaTypeList.new("text/html; message=\"Hello, world!\"").size_hint() == (0u64, 2u64)
+}
+
+// ---------------------------------------------------------------------------
+// 7. Constants, Error Messages & Zero-Alloc View / Formatter Tests
+// ---------------------------------------------------------------------------
+
+test "iana_constants_and_error_messages" {
+    assert MediaType.parse(TEXT_PLAIN)? == MediaType.text_plain()
+    assert MediaType.parse(APPLICATION_LD_JSON)? == MediaType.application_ld_json()
+    assert MediaType.parse(IMAGE_SVG_XML)? == MediaType.image_svg_xml()
+    assert MediaType.parse(MULTIPART_FORM_DATA)? == MediaType.multipart_form_data()
+    assert MediaType.parse(STAR_STAR)? == MediaType.star_star()
+    assert MediaType.from_parts(mediatype.names.APPLICATION, mediatype.names.vnd.OPENSTREETMAP_DATA, .Some(mediatype.names.XML))?.to_str() == "application/vnd.openstreetmap.data+xml"
+    assert MediaType.from_parts(mediatype.names.IMAGE, mediatype.names.x_.ICON, .None)?.to_str() == "image/x-icon"
+
+    // Validate all predefined values are accepted by Value.new
+    assert Value.new(mediatype.values.UTF_8).is_some()
+    assert Value.new(mediatype.values.US_ASCII).is_some()
+    assert Value.new(mediatype.values.ISO_8859_1).is_some()
+    assert Value.new(mediatype.values.SHIFT_JIS).is_some()
+    assert Value.new(mediatype.values.BIG5).is_some()
+    assert Value.new(mediatype.values.FLOWED).is_some()
+    assert Value.new(mediatype.values.FIXED).is_some()
+    assert Value.new(mediatype.values.YES).is_some()
+    assert Value.new(mediatype.values.NO).is_some()
+
+    // Error messages & codes
+    assert MediaTypeError.InvalidTypeName.message() == "Invalid type name"
+    assert MediaTypeError.InvalidSubtypeName.message() == "Invalid subtype name"
+    assert MediaTypeError.InvalidSuffix.message() == "Invalid suffix"
+    assert MediaTypeError.InvalidParams.message() == "Invalid params"
+    assert MediaTypeError.InvalidParamName.message() == "Invalid param name"
+    assert MediaTypeError.InvalidParamValue.message() == "Invalid param value"
+    assert MediaTypeError.InvalidTypeName.code() == 1u64
+    assert MediaTypeError.InvalidParamValue.code() == 6u64
+}
+
+test "zero_alloc_view_formatters_and_buffer_too_small" {
+    let raw: str = "APPLICATION/VND.API+JSON  ;  CHARSET=UTF-8 ; profile=\"https://example.com/p\" ;  "
+    let v: MediaTypeView = parse_bytes(raw)?
+    let out: [u8; 128] = [0u8; 128]
+
+    let fn_len: u64 = v.format_into(raw, mut out)?
+    assert std.bytes.eq(out[0u64..fn_len], "APPLICATION/VND.API+JSON; CHARSET=UTF-8; profile=\"https://example.com/p\"")
+
+    let cn_len: u64 = v.canonicalize_into(raw, mut out)?
+    assert std.bytes.eq(out[0u64..cn_len], "application/vnd.api+json; charset=UTF-8; profile=\"https://example.com/p\"")
+
+    let es_len: u64 = v.essence_into(raw, mut out)?
+    assert std.bytes.eq(out[0u64..es_len], "APPLICATION/VND.API+JSON")
+
+    // MediaType slice formatters match identically
+    let mt: MediaType = MediaType.parse(raw)?
+    let m_cn: u64 = mt.canonicalize_into(mut out)?
+    assert std.bytes.eq(out[0u64..m_cn], "application/vnd.api+json; charset=UTF-8; profile=\"https://example.com/p\"")
+
+    let tiny: [u8; 10] = [0u8; 10]
+    assert (try mt.format_into(mut tiny)).is_err()
+    assert (try mt.canonicalize_into(mut tiny)).is_err()
+    assert (try mt.essence_into(mut tiny)).is_err()
+}
+
+// ---------------------------------------------------------------------------
+// 8. SIMD Boundary Lengths, Subrange Parsing, Wildcards, Punctuation & SipHash
+// ---------------------------------------------------------------------------
+
+test "simd_lane_boundaries_tokens_quoted_and_icase" {
+    let lengths: [u64; 11] = [15u64, 16u64, 17u64, 31u64, 32u64, 33u64, 63u64, 64u64, 65u64, 126u64, 127u64]
+    let out: [u8; 576] = [0u8; 576]
+    let li: u64 = 0u64
+    while li < 11u64 {
+        let len: u64 = lengths[li]
+        // Build mixed-case restricted name of exact length `len`
+        let b_lo: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let b_up: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let i: u64 = 0u64
+        while i < len {
+            let off: u8 = (i % 26u64).to_u8()
+            b_lo.push_byte(0x61u8 + off)
+            b_up.push_byte(0x41u8 + off)
+            i += 1u64
+        }
+        let s_lo: str = b_lo.into_str_lossy()
+        let s_up: str = b_up.into_str_lossy()
+
+        // Parse type/subtype+suffix at exact boundary length
+        let raw_up: str = "$s_up/$s_up+$s_up; P=\"$s_up\""
+        let raw_lo: str = "$s_lo/$s_lo+$s_lo; p=$s_up"
+        let mt_up: MediaType = MediaType.parse(raw_up)?
+        let mt_lo: MediaType = MediaType.parse(raw_lo)?
+        assert mt_up == mt_lo
+        assert std.Hash.hash(mt_up) == std.Hash.hash(mt_lo)
+        assert mt_up.ty.len() == len
+        assert mt_up.subty.len() == len
+        assert mt_up.suffix is .Some(sf) && sf.len() == len
+
+        // Canonicalize exercises SIMD copy_lower_bytes at exact length `len`
+        let cn: u64 = mt_up.canonicalize_into(mut out)?
+        let want: str = "$s_lo/$s_lo+$s_lo; p=\"$s_up\""
+        assert std.bytes.eq(out[0u64..cn], want)
+
+        // Quoted value with CR/LF at the very last byte before closing quote -> rejected
+        let bad_cr: str = "text/plain; x=\"$s_lo\r\""
+        assert (try MediaType.parse(bad_cr)) is .Err(.InvalidParamValue)
+        let bad_lf: str = "text/plain; x=\"$s_lo\n\""
+        assert (try MediaType.parse(bad_lf)) is .Err(.InvalidParamValue)
+
+        // Quoted value with escape at the very last byte before closing quote -> accepted
+        let esc_end: str = "text/plain; x=\"$s_lo\\\"\""
+        let mt_esc: MediaType = MediaType.parse(esc_end)?
+        assert mt_esc.get_param_str("x") is .Some(vx) && vx.unquoted() == "$s_lo\""
+        li += 1u64
+    }
+}
+
+test "parse_bytes_range_subslice_and_media_type_list_bytes_mixed" {
+    let padded: str = "<<<APPLICATION/LD+JSON; CHARSET=\"UTF-8\"  >>>"
+    let v: MediaTypeView = parse_bytes_range(padded, 3u64, padded.len() - 3u64)?
+    assert std.bytes.eq(v.ty_bytes(padded), "APPLICATION")
+    assert std.bytes.eq(v.subty_bytes(padded), "LD")
+    assert v.suffix_bytes(padded) is .Some(sb) && std.bytes.eq(sb, "JSON")
+    assert v.param_count == 1u32
+    assert std.bytes.eq(v.raw_bytes(padded), "APPLICATION/LD+JSON; CHARSET=\"UTF-8\"")
+    assert v.get_param_span(padded, "charset") is .Some(sp) && sp.quoted && !sp.has_escapes
+
+    let accept: str = "  \ttext/html\t, bad_entry, application/json; q=0.9, , */*; q=0.1 "
+    let bl: MediaTypeListBytes = MediaTypeListBytes.new_range(0u64, accept.len())
+    assert bl.size_hint(accept) == (0u64, 5u64)
+    assert bl.next(accept) is .Some(.Ok(v0)) && std.bytes.eq(v0.ty_bytes(accept), "text")
+    assert bl.next(accept) is .Some(.Err(.InvalidTypeName))
+    assert bl.next(accept) is .Some(.Ok(v2)) && v2.param_count == 1u32
+    assert bl.next(accept) is .Some(.Err(.InvalidTypeName))
+    assert bl.next(accept) is .Some(.Ok(v4)) && std.bytes.eq(v4.ty_bytes(accept), "*")
+    assert bl.next(accept).is_none()
+}
+
+test "wildcards_all_restricted_symbols_and_tab_ows" {
+    // All 12 allowed restricted punctuation chars inside names (after alnum/'*' first char)
+    let sym: MediaType = MediaType.parse("a!#$%&'*-^_.+b/0!#$%&'*-^_.+c+1!#$%&'*-^_.")?
+    assert sym.ty.as_str() == "a!#$%&'*-^_.+b"
+    assert sym.subty.as_str() == "0!#$%&'*-^_.+c"
+    assert sym.suffix is .Some(sf) && sf.as_str() == "1!#$%&'*-^_."
+
+    // Wildcards in every position
+    let w1: MediaType = MediaType.parse("*/*")?
+    let w2: MediaType = MediaType.parse("text/*")?
+    let w3: MediaType = MediaType.parse("*/plain")?
+    let w4: MediaType = MediaType.parse("*/*+*")?
+    assert w1.ty.as_str() == "*" && w1.subty.as_str() == "*"
+    assert w2.subty.as_str() == "*"
+    assert w3.ty.as_str() == "*"
+    assert w4.suffix is .Some(wsf) && wsf.as_str() == "*"
+
+    // Tab OWS everywhere
+    let tabs: MediaType = MediaType.parse("text/plain\t\t;\tcharset=UTF-8\t;\tq=0.5\t;\t")?
+    assert tabs.param_count() == 2u64
+    assert tabs.to_str() == "text/plain; charset=UTF-8; q=0.5"
+
+    // MediaType.from_parts error paths
+    assert (try MediaType.from_parts("", "plain", .None)) is .Err(.InvalidTypeName)
+    assert (try MediaType.from_parts("text", "-bad", .None)) is .Err(.InvalidSubtypeName)
+    assert (try MediaType.from_parts("text", "plain", .Some(".bad"))) is .Err(.InvalidSuffix)
+
+    // Backslash outside quotes in MediaTypeList does NOT escape a quote
+    let l_esc: MediaTypeList = MediaTypeList.new("text/plain; a=\\\"x\", text/html")
+    assert l_esc.next() is .Some(.Err(.InvalidParams))
+    assert l_esc.next() is .Some(.Ok(m_ok)) && m_ok == MediaType.text_html()
+    assert l_esc.next().is_none()
+}
+
+test "siphash_consistency_and_key_sensitivity" {
+    let k1: std.crypto.SipKey = std.crypto.SipKey.from_bytes([
+        0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8,
+        8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8,
+    ])
+    let k2: std.crypto.SipKey = std.crypto.SipKey.from_bytes([
+        15u8, 14u8, 13u8, 12u8, 11u8, 10u8, 9u8, 8u8,
+        7u8, 6u8, 5u8, 4u8, 3u8, 2u8, 1u8, 0u8,
+    ])
+    let m1: MediaType = MediaType.parse("IMAGE/SVG+XML; charset=US-ASCII; A=1; CHARSET=\"UTF-8\"")?
+    let m2: MediaType = MediaType.parse("image/svg+xml; charset=UTF-8; a=\"1\"")?
+    let b1: MediaTypeBuf = MediaTypeBuf.parse("IMAGE/SVG+XML; charset=US-ASCII; A=1; CHARSET=\"UTF-8\"")?
+    assert std.SipHash.sip_hash(m1, k1) == std.SipHash.sip_hash(m2, k1)
+    assert std.SipHash.sip_hash(m1, k1) == std.SipHash.sip_hash(b1, k1)
+    assert std.SipHash.sip_hash(m1, k1) != std.SipHash.sip_hash(m1, k2)
+}

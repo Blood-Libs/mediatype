@@ -1,0 +1,376 @@
+/// 256-byte lookup tables, SIMD nibble LUTs, and zero-allocation ASCII/byte
+/// classification helpers for RFC 6838 / RFC 9110 MIME media types
+/// (`mediatype 0.23.0` semantic parity).
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/// Maximum byte length of a media-type `Name` (RFC 6838 §4.2: 127 bytes).
+pub const MAX_NAME_LENGTH: u64 = 127u64
+
+// ---------------------------------------------------------------------------
+// Comptime Lookup Table Builders
+// ---------------------------------------------------------------------------
+
+/// Raw predicate for RFC 6838 restricted name characters plus `% * '`
+/// matching `mediatype 0.23.0::is_restricted_char`.
+priv fn is_restricted_byte_raw(b: u8) -> bool {
+    (b >= 0x30u8 && b <= 0x39u8)
+        || (b >= 0x41u8 && b <= 0x5Au8)
+        || (b >= 0x61u8 && b <= 0x7Au8)
+        || b == 0x21u8 // '!'
+        || b == 0x23u8 // '#'
+        || b == 0x24u8 // '$'
+        || b == 0x25u8 // '%'
+        || b == 0x26u8 // '&'
+        || b == 0x27u8 // '\''
+        || b == 0x2Au8 // '*'
+        || b == 0x2Bu8 // '+'
+        || b == 0x2Du8 // '-'
+        || b == 0x2Eu8 // '.'
+        || b == 0x5Eu8 // '^'
+        || b == 0x5Fu8 // '_'
+}
+
+/// Raw predicate for the first byte of a restricted name: ASCII alphanumeric or `*`.
+priv fn is_restricted_first_raw(b: u8) -> bool {
+    (b >= 0x30u8 && b <= 0x39u8)
+        || (b >= 0x41u8 && b <= 0x5Au8)
+        || (b >= 0x61u8 && b <= 0x7Au8)
+        || b == 0x2Au8 // '*'
+}
+
+priv fn build_restricted_char_lut() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for i in 0..128 {
+        if is_restricted_byte_raw(i.to_u8()) {
+            t[i] = 1u8
+        }
+    }
+    t
+}
+
+priv fn build_restricted_first_lut() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for i in 0..128 {
+        if is_restricted_first_raw(i.to_u8()) {
+            t[i] = 1u8
+        }
+    }
+    t
+}
+
+priv fn build_ows_lut() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    t[0x20u64] = 1u8 // SP
+    t[0x09u64] = 1u8 // HTAB
+    t
+}
+
+priv fn build_ascii_lower_lut() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for i in 0..256 {
+        let b: u8 = i.to_u8()
+        t[i] = if b >= 0x41u8 && b <= 0x5Au8 { b + 32u8 } else { b }
+    }
+    t
+}
+
+priv fn build_nibble_hi_ascii() -> [u8; 16] {
+    [
+        1u8, 2u8, 4u8, 8u8, 16u8, 32u8, 64u8, 128u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+}
+
+priv fn build_restricted_nibble_lo() -> [u8; 16] {
+    let lo: [u8; 16] = [0u8; 16]
+    for h in 0..8 {
+        let bit: u8 = (1u64 << h).to_u8()
+        for l in 0..16 {
+            let b: u8 = ((h << 4u64) | l).to_u8()
+            if is_restricted_byte_raw(b) {
+                lo[l] = lo[l] | bit
+            }
+        }
+    }
+    lo
+}
+
+priv fn build_quote_stop_nibble_lo() -> [u8; 16] {
+    let lo: [u8; 16] = [0u8; 16]
+    // Stop bytes: '\n' (0x0A), '\r' (0x0D), '"' (0x22), '\\' (0x5C)
+    lo[0x0Au64] = lo[0x0Au64] | (1u8 << 0u8) // 0x0A
+    lo[0x0Du64] = lo[0x0Du64] | (1u8 << 0u8) // 0x0D
+    lo[0x02u64] = lo[0x02u64] | (1u8 << 2u8) // 0x22
+    lo[0x0Cu64] = lo[0x0Cu64] | (1u8 << 5u8) // 0x5C
+    lo
+}
+
+// ---------------------------------------------------------------------------
+// Public 256-Byte Lookup Tables & SIMD Nibble LUTs
+// ---------------------------------------------------------------------------
+
+/// 256-byte LUT for valid restricted name / unquoted value bytes (74 ASCII bytes:
+/// `A-Z a-z 0-9 ! # $ % & ' * + - . ^ _`).
+pub const RESTRICTED_CHAR_LUT: [u8; 256] = build_restricted_char_lut()
+
+/// 256-byte LUT for valid first byte of a restricted name (63 ASCII bytes:
+/// `A-Z a-z 0-9 *`).
+pub const RESTRICTED_FIRST_LUT: [u8; 256] = build_restricted_first_lut()
+
+/// 256-byte LUT for HTTP optional whitespace (`SP` `0x20` and `HTAB` `0x09`).
+pub const OWS_LUT: [u8; 256] = build_ows_lut()
+
+/// 256-byte branchless ASCII lowercase table (`A..Z` -> `a..z`, all other bytes unchanged).
+pub const ASCII_LOWER_LUT: [u8; 256] = build_ascii_lower_lut()
+
+/// Exact high-nibble mask for ASCII byte classes (`hi[h] = 1 << h` for `h < 8`, `0` for `h >= 8`).
+priv const ASCII_NIBBLE_HI: [u8; 16] = build_nibble_hi_ascii()
+
+/// Exact low-nibble mask for [[RESTRICTED_CHAR_LUT]] (used with `std.bytes.find_stop_nibble_not`).
+priv const RESTRICTED_NIBBLE_LO: [u8; 16] = build_restricted_nibble_lo()
+
+/// Exact low-nibble mask for quoted-string stop bytes (`"`, `\`, `\r`, `\n`).
+priv const QUOTE_STOP_NIBBLE_LO: [u8; 16] = build_quote_stop_nibble_lo()
+
+// ---------------------------------------------------------------------------
+// Character & Byte Classification Helpers
+// ---------------------------------------------------------------------------
+
+/// Returns `true` if `b` is a valid restricted media-type character
+/// (`A-Z a-z 0-9 ! # $ % & ' * + - . ^ _`).
+@inline(always)
+pub fn is_restricted_char(b: u8) -> bool {
+    RESTRICTED_CHAR_LUT[b.to_u64()] != 0u8
+}
+
+/// Returns `true` if `b` is a valid first byte of a restricted name (`A-Z a-z 0-9 *`).
+@inline(always)
+pub fn is_restricted_first_char(b: u8) -> bool {
+    RESTRICTED_FIRST_LUT[b.to_u64()] != 0u8
+}
+
+/// Returns `true` if `b` is HTTP optional whitespace (`' '` or `'\t'`).
+@inline(always)
+pub fn is_ows(b: u8) -> bool {
+    OWS_LUT[b.to_u64()] != 0u8
+}
+
+/// Convert an ASCII uppercase byte to lowercase; all other bytes are unchanged.
+@inline(always)
+pub fn ascii_lower(b: u8) -> u8 {
+    ASCII_LOWER_LUT[b.to_u64()]
+}
+
+/// Scan forward from `start` in `data[start..end]` to the first byte that is NOT
+/// a restricted character, using inline LUT scanning for short spans and SIMD
+/// nibble-table scanning (`std.bytes.find_stop_nibble_not`) for `>= 16` bytes.
+@inline(always)
+priv fn scan_restricted_end(data: [u8], start: u64, end: u64) -> u64 {
+    if end - start >= 16u64 {
+        return std.bytes.find_stop_nibble_not(
+            data,
+            start,
+            end,
+            RESTRICTED_NIBBLE_LO,
+            ASCII_NIBBLE_HI,
+        )
+    }
+    let p: u64 = start
+    while p < end && RESTRICTED_CHAR_LUT[data[p].to_u64()] != 0u8 {
+        p += 1u64
+    }
+    p
+}
+
+/// Scan forward from `start` in `data[start..end]` to the first quoted-string
+/// control byte (`"`, `\`, `\r`, `\n`), using inline scanning for short spans
+/// and SIMD nibble-table scanning (`std.bytes.find_stop_nibble`) for `>= 16` bytes.
+@inline(always)
+priv fn scan_quote_stop(data: [u8], start: u64, end: u64) -> u64 {
+    if end - start >= 16u64 {
+        return std.bytes.find_stop_nibble(
+            data,
+            start,
+            end,
+            QUOTE_STOP_NIBBLE_LO,
+            ASCII_NIBBLE_HI,
+        )
+    }
+    let p: u64 = start
+    while p < end {
+        let b: u8 = data[p]
+        if b == 0x22u8 || b == 0x5Cu8 || b == 0x0Au8 || b == 0x0Du8 {
+            return p
+        }
+        p += 1u64
+    }
+    end
+}
+
+/// Returns `true` if every byte in `data[start..end]` is a valid restricted character.
+/// Note: returns `true` for an empty slice (matching `mediatype 0.23.0::is_restricted_str`).
+@inline(always)
+pub fn is_restricted_bytes(data: [u8], start: u64, end: u64) -> bool {
+    if start > end || end > data.len() {
+        return false
+    }
+    scan_restricted_end(data, start, end) == end
+}
+
+/// Returns `true` if every byte in `s` is a valid restricted character (empty returns `true`).
+@inline(always)
+pub fn is_restricted_str(s: str) -> bool {
+    let bs: [u8] = s
+    scan_restricted_end(bs, 0u64, bs.len()) == bs.len()
+}
+
+/// Returns `true` if `data[start..end]` is a valid RFC 6838 restricted name:
+/// non-empty, length `<= 127`, starts with ASCII alnum or `*`, all bytes restricted.
+@inline(always)
+pub fn is_restricted_name_bytes(data: [u8], start: u64, end: u64) -> bool {
+    if start >= end || end > data.len() {
+        return false
+    }
+    let n: u64 = end - start
+    if n > MAX_NAME_LENGTH {
+        return false
+    }
+    if RESTRICTED_FIRST_LUT[data[start].to_u64()] == 0u8 {
+        return false
+    }
+    scan_restricted_end(data, start + 1u64, end) == end
+}
+
+/// Returns `true` if `s` is a valid RFC 6838 restricted name.
+@inline(always)
+pub fn is_restricted_name(s: str) -> bool {
+    let bs: [u8] = s
+    is_restricted_name_bytes(bs, 0u64, bs.len())
+}
+
+/// Skip all leading OWS (`' '` or `'\t'`) starting at `start` up to `end`.
+@inline(always)
+priv fn skip_ows(data: [u8], start: u64, end: u64) -> u64 {
+    let p: u64 = start
+    while p < end && OWS_LUT[data[p].to_u64()] != 0u8 {
+        p += 1u64
+    }
+    p
+}
+
+/// Returns `true` if every byte in `data[start..end]` is OWS (`' '` or `'\t'`).
+@inline(always)
+priv fn all_ows(data: [u8], start: u64, end: u64) -> bool {
+    skip_ows(data, start, end) == end
+}
+
+/// Copy `count` bytes from `src[src_start..]` into `dst[dst_start..]`.
+@inline(always)
+priv fn copy_bytes(src: [u8], src_start: u64, mut dst: [u8], dst_start: u64, count: u64) {
+    let i: u64 = 0u64
+    while i < count {
+        dst[dst_start + i] = src[src_start + i]
+        i += 1u64
+    }
+}
+
+/// Copy `count` bytes from `src[src_start..]` into `dst[dst_start..]`, ASCII-lowercasing.
+/// Uses 16-byte SIMD `std.simd.u8x16.to_ascii_lower` for long spans.
+@inline(always)
+@overflow(wrap)
+priv fn copy_lower_bytes(src: [u8], src_start: u64, mut dst: [u8], dst_start: u64, count: u64) {
+    let i: u64 = 0u64
+    if count >= 16u64 {
+        let lim16: u64 = count - 16u64
+        while i <= lim16 {
+            let v: simd<u8, 16> = std.simd.u8x16.to_ascii_lower(std.simd.u8x16.load(src, src_start + i))
+            std.simd.u8x16.store(v, mut dst, dst_start + i)
+            i += 16u64
+        }
+    }
+    while i < count {
+        dst[dst_start + i] = ASCII_LOWER_LUT[src[src_start + i].to_u64()]
+        i += 1u64
+    }
+}
+
+/// ASCII case-insensitive equality between two byte slices `a` and `b`.
+@inline(always)
+@overflow(wrap)
+priv fn eq_bytes_icase(a: [u8], b: [u8]) -> bool {
+    let n: u64 = a.len()
+    if n != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    if n >= 16u64 {
+        let lim16: u64 = n - 16u64
+        while i <= lim16 {
+            let va: simd<u8, 16> = std.simd.u8x16.to_ascii_lower(std.simd.u8x16.load(a, i))
+            let vb: simd<u8, 16> = std.simd.u8x16.to_ascii_lower(std.simd.u8x16.load(b, i))
+            if (va != vb).any() {
+                return false
+            }
+            i += 16u64
+        }
+    }
+    while i < n {
+        if ASCII_LOWER_LUT[a[i].to_u64()] != ASCII_LOWER_LUT[b[i].to_u64()] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// ASCII case-insensitive lexicographic comparison between two byte slices `a` and `b`.
+@inline(always)
+priv fn cmp_bytes_icase(a: [u8], b: [u8]) -> Ordering {
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    let lim: u64 = if na < nb { na } else { nb }
+    let i: u64 = 0u64
+    while i < lim {
+        let ca: u8 = ASCII_LOWER_LUT[a[i].to_u64()]
+        let cb: u8 = ASCII_LOWER_LUT[b[i].to_u64()]
+        if ca < cb {
+            return .Less
+        }
+        if ca > cb {
+            return .Greater
+        }
+        i += 1u64
+    }
+    if na < nb {
+        .Less
+    } else if na > nb {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Zero-allocation 64-bit FNV-1a hash of ASCII-lowercased bytes.
+@inline(always)
+@overflow(wrap)
+priv fn hash_bytes_icase_from(start: u64, data: [u8]) -> u64 {
+    let h: u64 = start
+    let n: u64 = data.len()
+    let i: u64 = 0u64
+    while i < n {
+        h = (h ^ ASCII_LOWER_LUT[data[i].to_u64()].to_u64()) * std.hash.FNV_PRIME
+        i += 1u64
+    }
+    h
+}
+
+/// Mix a 64-bit word into an FNV-1a accumulator.
+@inline(always)
+@overflow(wrap)
+priv fn fnv_mix(h: u64, v: u64) -> u64 {
+    (h ^ v) * std.hash.FNV_PRIME
+}

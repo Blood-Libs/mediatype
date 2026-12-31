@@ -1,0 +1,347 @@
+/// Predefined IANA top-level types, structured syntax suffixes, parameter names,
+/// and common MIME subtypes matching `mediatype 0.23.0::names`.
+namespace mediatype.names
+
+// --- Wildcard & Top-Level Types (RFC 6838 / IANA) ---
+
+/// `*`
+pub const STAR: str = "*"
+/// `application`
+pub const APPLICATION: str = "application"
+/// `audio`
+pub const AUDIO: str = "audio"
+/// `example`
+pub const EXAMPLE: str = "example"
+/// `font`
+pub const FONT: str = "font"
+/// `haptics`
+pub const HAPTICS: str = "haptics"
+/// `image`
+pub const IMAGE: str = "image"
+/// `message`
+pub const MESSAGE: str = "message"
+/// `model`
+pub const MODEL: str = "model"
+/// `multipart`
+pub const MULTIPART: str = "multipart"
+/// `text`
+pub const TEXT: str = "text"
+/// `video`
+pub const VIDEO: str = "video"
+
+// --- Standard Parameter Names ---
+
+/// `boundary`
+pub const BOUNDARY: str = "boundary"
+/// `charset`
+pub const CHARSET: str = "charset"
+/// `codecs`
+pub const CODECS: str = "codecs"
+/// `delsp`
+pub const DELSP: str = "delsp"
+/// `format`
+pub const FORMAT: str = "format"
+/// `level`
+pub const LEVEL: str = "level"
+/// `name`
+pub const NAME: str = "name"
+/// `profile`
+pub const PROFILE: str = "profile"
+/// `q`
+pub const Q: str = "q"
+/// `version`
+pub const VERSION: str = "version"
+
+// --- Structured Syntax Suffixes (RFC 6839 / IANA) ---
+
+/// `ber`
+pub const BER: str = "ber"
+/// `cbor`
+pub const CBOR: str = "cbor"
+/// `cbor-seq`
+pub const CBOR_SEQ: str = "cbor-seq"
+/// `der`
+pub const DER: str = "der"
+/// `fastinfoset`
+pub const FASTINFOSET: str = "fastinfoset"
+/// `gzip`
+pub const GZIP: str = "gzip"
+/// `json`
+pub const JSON: str = "json"
+/// `json-seq`
+pub const JSON_SEQ: str = "json-seq"
+/// `jwt`
+pub const JWT: str = "jwt"
+/// `sqlite3`
+pub const SQLITE3: str = "sqlite3"
+/// `tlv`
+pub const TLV: str = "tlv"
+/// `wbxml`
+pub const WBXML: str = "wbxml"
+/// `xml`
+pub const XML: str = "xml"
+/// `yaml`
+pub const YAML: str = "yaml"
+/// `zip`
+pub const ZIP: str = "zip"
+/// `zlib`
+pub const ZLIB: str = "zlib"
+/// `zstd`
+pub const ZSTD: str = "zstd"
+
+// --- Common Text Subtypes ---
+
+/// `cache-manifest`
+pub const CACHE_MANIFEST: str = "cache-manifest"
+/// `calendar`
+pub const CALENDAR: str = "calendar"
+/// `css`
+pub const CSS: str = "css"
+/// `csv`
+pub const CSV: str = "csv"
+/// `csv-schema`
+pub const CSV_SCHEMA: str = "csv-schema"
+/// `dns`
+pub const DNS: str = "dns"
+/// `ecmascript`
+pub const ECMASCRIPT: str = "ecmascript"
+/// `enriched`
+pub const ENRICHED: str = "enriched"
+/// `event-stream`
+pub const EVENT_STREAM: str = "event-stream"
+/// `html`
+pub const HTML: str = "html"
+/// `javascript`
+pub const JAVASCRIPT: str = "javascript"
+/// `markdown`
+pub const MARKDOWN: str = "markdown"
+/// `n3`
+pub const N3: str = "n3"
+/// `plain`
+pub const PLAIN: str = "plain"
+/// `richtext`
+pub const RICHTEXT: str = "richtext"
+/// `rtf`
+pub const RTF: str = "rtf"
+/// `SGML`
+pub const SGML: str = "SGML"
+/// `tab-separated-values`
+pub const TAB_SEPARATED_VALUES: str = "tab-separated-values"
+/// `troff`
+pub const TROFF: str = "troff"
+/// `turtle`
+pub const TURTLE: str = "turtle"
+/// `uri-list`
+pub const URI_LIST: str = "uri-list"
+/// `vcard`
+pub const VCARD: str = "vcard"
+/// `vtt`
+pub const VTT: str = "vtt"
+
+// --- Common Application Subtypes ---
+
+/// `activity`
+pub const ACTIVITY: str = "activity"
+/// `atom`
+pub const ATOM: str = "atom"
+/// `atomcat`
+pub const ATOMCAT: str = "atomcat"
+/// `atomsvc`
+pub const ATOMSVC: str = "atomsvc"
+/// `cose`
+pub const COSE: str = "cose"
+/// `dash`
+pub const DASH: str = "dash"
+/// `dicom`
+pub const DICOM: str = "dicom"
+/// `dns-message`
+pub const DNS_MESSAGE: str = "dns-message"
+/// `epub`
+pub const EPUB: str = "epub"
+/// `fhir`
+pub const FHIR: str = "fhir"
+/// `geo`
+pub const GEO: str = "geo"
+/// `graphql`
+pub const GRAPHQL: str = "graphql"
+/// `grpc`
+pub const GRPC: str = "grpc"
+/// `hal`
+pub const HAL: str = "hal"
+/// `http`
+pub const HTTP: str = "http"
+/// `java-archive`
+pub const JAVA_ARCHIVE: str = "java-archive"
+/// `jose`
+pub const JOSE: str = "jose"
+/// `json-patch`
+pub const JSON_PATCH: str = "json-patch"
+/// `jwk`
+pub const JWK: str = "jwk"
+/// `jwk-set`
+pub const JWK_SET: str = "jwk-set"
+/// `ld`
+pub const LD: str = "ld"
+/// `manifest`
+pub const MANIFEST: str = "manifest"
+/// `merge-patch`
+pub const MERGE_PATCH: str = "merge-patch"
+/// `msgpack`
+pub const MSGPACK: str = "msgpack"
+/// `msword`
+pub const MSWORD: str = "msword"
+/// `ndjson`
+pub const NDJSON: str = "ndjson"
+/// `octet-stream`
+pub const OCTET_STREAM: str = "octet-stream"
+/// `ogg`
+pub const OGG: str = "ogg"
+/// `pdf`
+pub const PDF: str = "pdf"
+/// `pem-certificate-chain`
+pub const PEM_CERTIFICATE_CHAIN: str = "pem-certificate-chain"
+/// `pgp-encrypted`
+pub const PGP_ENCRYPTED: str = "pgp-encrypted"
+/// `pgp-keys`
+pub const PGP_KEYS: str = "pgp-keys"
+/// `pgp-signature`
+pub const PGP_SIGNATURE: str = "pgp-signature"
+/// `pkcs7-mime`
+pub const PKCS7_MIME: str = "pkcs7-mime"
+/// `pkcs7-signature`
+pub const PKCS7_SIGNATURE: str = "pkcs7-signature"
+/// `pkcs8`
+pub const PKCS8: str = "pkcs8"
+/// `pkcs10`
+pub const PKCS10: str = "pkcs10"
+/// `pkcs12`
+pub const PKCS12: str = "pkcs12"
+/// `postscript`
+pub const POSTSCRIPT: str = "postscript"
+/// `problem`
+pub const PROBLEM: str = "problem"
+/// `protobuf`
+pub const PROTOBUF: str = "protobuf"
+/// `rdf`
+pub const RDF: str = "rdf"
+/// `rss`
+pub const RSS: str = "rss"
+/// `sarif`
+pub const SARIF: str = "sarif"
+/// `scim`
+pub const SCIM: str = "scim"
+/// `sdp`
+pub const SDP: str = "sdp"
+/// `soap`
+pub const SOAP: str = "soap"
+/// `sparql-query`
+pub const SPARQL_QUERY: str = "sparql-query"
+/// `sparql-results`
+pub const SPARQL_RESULTS: str = "sparql-results"
+/// `sql`
+pub const SQL: str = "sql"
+/// `tar`
+pub const TAR: str = "tar"
+/// `toml`
+pub const TOML: str = "toml"
+/// `wasm`
+pub const WASM: str = "wasm"
+/// `www-form-urlencoded`
+pub const WWW_FORM_URLENCODED: str = "www-form-urlencoded"
+/// `xhtml`
+pub const XHTML: str = "xhtml"
+/// `xslt`
+pub const XSLT: str = "xslt"
+
+// --- Common Image Subtypes ---
+
+/// `apng`
+pub const APNG: str = "apng"
+/// `avif`
+pub const AVIF: str = "avif"
+/// `bmp`
+pub const BMP: str = "bmp"
+/// `gif`
+pub const GIF: str = "gif"
+/// `heic`
+pub const HEIC: str = "heic"
+/// `heif`
+pub const HEIF: str = "heif"
+/// `jpeg`
+pub const JPEG: str = "jpeg"
+/// `jxl`
+pub const JXL: str = "jxl"
+/// `png`
+pub const PNG: str = "png"
+/// `svg`
+pub const SVG: str = "svg"
+/// `tiff`
+pub const TIFF: str = "tiff"
+/// `webp`
+pub const WEBP: str = "webp"
+
+// --- Common Multipart & Message Subtypes ---
+
+/// `alternative`
+pub const ALTERNATIVE: str = "alternative"
+/// `byteranges`
+pub const BYTERANGES: str = "byteranges"
+/// `digest`
+pub const DIGEST: str = "digest"
+/// `encrypted`
+pub const ENCRYPTED: str = "encrypted"
+/// `form-data`
+pub const FORM_DATA: str = "form-data"
+/// `mixed`
+pub const MIXED: str = "mixed"
+/// `parallel`
+pub const PARALLEL: str = "parallel"
+/// `related`
+pub const RELATED: str = "related"
+/// `report`
+pub const REPORT: str = "report"
+/// `rfc822`
+pub const RFC822: str = "rfc822"
+/// `signed`
+pub const SIGNED: str = "signed"
+
+// --- Common Audio, Video, Font & Model Subtypes ---
+
+/// `aac`
+pub const AAC: str = "aac"
+/// `flac`
+pub const FLAC: str = "flac"
+/// `midi`
+pub const MIDI: str = "midi"
+/// `mp4`
+pub const MP4: str = "mp4"
+/// `mpeg`
+pub const MPEG: str = "mpeg"
+/// `opus`
+pub const OPUS: str = "opus"
+/// `vorbis`
+pub const VORBIS: str = "vorbis"
+/// `wav`
+pub const WAV: str = "wav"
+/// `webm`
+pub const WEBM: str = "webm"
+/// `quicktime`
+pub const QUICKTIME: str = "quicktime"
+/// `otf`
+pub const OTF: str = "otf"
+/// `sfnt`
+pub const SFNT: str = "sfnt"
+/// `ttf`
+pub const TTF: str = "ttf"
+/// `woff`
+pub const WOFF: str = "woff"
+/// `woff2`
+pub const WOFF2: str = "woff2"
+/// `gltf-binary`
+pub const GLTF_BINARY: str = "gltf-binary"
+/// `obj`
+pub const OBJ: str = "obj"
+/// `stl`
+pub const STL: str = "stl"
+/// `x3d`
+pub const X3D: str = "x3d"

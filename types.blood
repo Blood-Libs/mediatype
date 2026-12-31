@@ -1,0 +1,492 @@
+/// Core types, zero-allocation views, borrowed `Name`/`Value`/`MediaType`
+/// representations, iterators, and typed errors for `mediatype`.
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// Error Types (Zero-Allocation `@derive(Copy)`)
+// ---------------------------------------------------------------------------
+
+/// Media-type format error matching `mediatype 0.23.0::MediaTypeError`.
+@derive(Copy, Eq, Hash, Show)
+pub enum MediaTypeError {
+    /// The top-level type name is not valid.
+    InvalidTypeName,
+    /// The subtype name is not valid.
+    InvalidSubtypeName,
+    /// The suffix name is not valid.
+    InvalidSuffix,
+    /// The parameter syntax is not valid.
+    InvalidParams,
+    /// An invalid parameter name is detected.
+    InvalidParamName,
+    /// An invalid parameter value is detected.
+    InvalidParamValue,
+}
+
+/// Human-readable error message matching `mediatype 0.23.0` `Display`.
+pub fn MediaTypeError.message(err: MediaTypeError) -> str {
+    match err {
+        .InvalidTypeName => "Invalid type name",
+        .InvalidSubtypeName => "Invalid subtype name",
+        .InvalidSuffix => "Invalid suffix",
+        .InvalidParams => "Invalid params",
+        .InvalidParamName => "Invalid param name",
+        .InvalidParamValue => "Invalid param value",
+    }
+}
+
+/// Stable numeric error code (`1..=6`) for [[MediaTypeError]].
+@inline(always)
+pub fn MediaTypeError.code(err: MediaTypeError) -> u64 {
+    match err {
+        .InvalidTypeName => 1u64,
+        .InvalidSubtypeName => 2u64,
+        .InvalidSuffix => 3u64,
+        .InvalidParams => 4u64,
+        .InvalidParamName => 5u64,
+        .InvalidParamValue => 6u64,
+    }
+}
+
+/// Error returned when formatting or unquoting into a caller-supplied `[u8]` slice fails.
+@derive(Copy, Eq, Hash, Show)
+pub enum FormatError {
+    /// The caller-supplied output slice does not have enough capacity.
+    BufferTooSmall { needed: u64, available: u64 },
+}
+
+/// Human-readable error message for [[FormatError]].
+pub fn FormatError.message(err: FormatError) -> str {
+    match err {
+        .BufferTooSmall { needed, available } => "output buffer too small: needed $needed, available $available",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Byte-Span Views (`[u8]` Core)
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation byte-span view of a single `name=value` parameter inside a
+/// raw media-type byte slice.
+@derive(Copy, Eq, Hash, Show)
+pub struct ParamSpan {
+    /// Inclusive start byte offset of the parameter name.
+    pub name_start: u64,
+    /// Exclusive end byte offset of the parameter name.
+    pub name_end: u64,
+    /// Inclusive start byte offset of the raw parameter value (includes quotes if `quoted`).
+    pub value_start: u64,
+    /// Exclusive end byte offset of the raw parameter value (includes quotes if `quoted`).
+    pub value_end: u64,
+    /// `true` if the value is an HTTP quoted-string (`"..."`).
+    pub quoted: bool,
+    /// `true` if a quoted value contains at least one backslash escape (`\`).
+    pub has_escapes: bool,
+}
+
+/// Construct an empty sentinel [[ParamSpan]].
+@inline(always)
+pub fn ParamSpan.empty() -> ParamSpan {
+    ParamSpan {
+        name_start: 0u64,
+        name_end: 0u64,
+        value_start: 0u64,
+        value_end: 0u64,
+        quoted: false,
+        has_escapes: false,
+    }
+}
+
+/// Raw byte slice of the parameter name (`input[name_start..name_end]`).
+@inline(always)
+pub fn ParamSpan.name_bytes(p: ParamSpan, input: [u8]) -> [u8] from { input } {
+    input[p.name_start..p.name_end]
+}
+
+/// Raw byte slice of the parameter value (`input[value_start..value_end]`, including quotes if quoted).
+@inline(always)
+pub fn ParamSpan.value_bytes(p: ParamSpan, input: [u8]) -> [u8] from { input } {
+    input[p.value_start..p.value_end]
+}
+
+/// Zero-allocation cursor iterating over already-validated parameters in a byte slice.
+@derive(Copy, Eq, Show)
+pub struct ParamSpanIter {
+    /// Current scan byte offset into the input slice.
+    pub pos: u64,
+    /// Exclusive end byte offset of the validated parameter region.
+    pub end: u64,
+}
+
+/// Zero-allocation `@derive(Copy)` compact 24-byte span view of a validated media type
+/// inside a `[u8]` slice.
+///
+/// Component offsets are derived directly from `start`, `ty_len`, `subty_len`, and
+/// `suffix_len` (`<= 127` bytes each per RFC 6838 §4.2).
+@derive(Copy, Eq, Hash, Show)
+pub struct MediaTypeView {
+    /// Inclusive start byte offset of the top-level type in the input slice.
+    pub start: u64,
+    /// Exclusive end byte offset of the trimmed media type (matching `Indices::parse` length).
+    pub parsed_end: u64,
+    /// Number of parsed parameters.
+    pub param_count: u32,
+    /// Byte length of the top-level type (`1..=127`).
+    pub ty_len: u8,
+    /// Byte length of the subtype (`1..=127`).
+    pub subty_len: u8,
+    /// Byte length of the optional `+suffix` (`0` when absent, `1..=127` when present).
+    pub suffix_len: u8,
+}
+
+/// Inclusive start byte offset of the top-level type.
+@inline(always)
+pub fn MediaTypeView.ty_start(v: MediaTypeView) -> u64 {
+    v.start
+}
+
+/// Exclusive end byte offset of the top-level type.
+@inline(always)
+pub fn MediaTypeView.ty_end(v: MediaTypeView) -> u64 {
+    v.start + v.ty_len.to_u64()
+}
+
+/// Inclusive start byte offset of the subtype (immediately after `/`).
+@inline(always)
+pub fn MediaTypeView.subty_start(v: MediaTypeView) -> u64 {
+    v.start + v.ty_len.to_u64() + 1u64
+}
+
+/// Exclusive end byte offset of the subtype.
+@inline(always)
+pub fn MediaTypeView.subty_end(v: MediaTypeView) -> u64 {
+    v.start + v.ty_len.to_u64() + 1u64 + v.subty_len.to_u64()
+}
+
+/// Returns `true` if a structured syntax `+suffix` is present.
+@inline(always)
+pub fn MediaTypeView.has_suffix(v: MediaTypeView) -> bool {
+    v.suffix_len > 0u8
+}
+
+/// Inclusive start byte offset of the suffix (after `+`, or `0` if absent).
+@inline(always)
+pub fn MediaTypeView.suffix_start(v: MediaTypeView) -> u64 {
+    if v.suffix_len > 0u8 { v.subty_end() + 1u64 } else { 0u64 }
+}
+
+/// Exclusive end byte offset of the suffix (`0` if absent).
+@inline(always)
+pub fn MediaTypeView.suffix_end(v: MediaTypeView) -> u64 {
+    if v.suffix_len > 0u8 { v.subty_end() + 1u64 + v.suffix_len.to_u64() } else { 0u64 }
+}
+
+/// Start byte offset of the parameter section (immediately after `subty` or `+suffix`).
+@inline(always)
+pub fn MediaTypeView.params_start(v: MediaTypeView) -> u64 {
+    if v.suffix_len > 0u8 { v.suffix_end() } else { v.subty_end() }
+}
+
+/// Raw byte slice of the top-level type.
+@inline(always)
+pub fn MediaTypeView.ty_bytes(v: MediaTypeView, input: [u8]) -> [u8] from { input } {
+    input[v.ty_start()..v.ty_end()]
+}
+
+/// Raw byte slice of the subtype.
+@inline(always)
+pub fn MediaTypeView.subty_bytes(v: MediaTypeView, input: [u8]) -> [u8] from { input } {
+    input[v.subty_start()..v.subty_end()]
+}
+
+/// Optional raw byte slice of the structured syntax suffix (without leading `+`).
+@inline(always)
+pub fn MediaTypeView.suffix_bytes(v: MediaTypeView, input: [u8]) -> Option<[u8]> from { input } {
+    if v.suffix_len > 0u8 {
+        .Some(input[v.suffix_start()..v.suffix_end()])
+    } else {
+        .None
+    }
+}
+
+/// Raw byte slice of the trimmed media type (`input[start..parsed_end]`).
+@inline(always)
+pub fn MediaTypeView.raw_bytes(v: MediaTypeView, input: [u8]) -> [u8] from { input } {
+    input[v.start..v.parsed_end]
+}
+
+/// Return a [[MediaTypeView]] with all parameters stripped (preserving original spans & case).
+@inline(always)
+pub fn MediaTypeView.essence(v: MediaTypeView) -> MediaTypeView {
+    MediaTypeView {
+        start: v.start,
+        parsed_end: v.params_start(),
+        param_count: 0u32,
+        ty_len: v.ty_len,
+        subty_len: v.subty_len,
+        suffix_len: v.suffix_len,
+    }
+}
+
+/// Create a zero-allocation [[ParamSpanIter]] over this view's parameters.
+@inline(always)
+pub fn MediaTypeView.params(v: MediaTypeView) -> ParamSpanIter {
+    ParamSpanIter { pos: v.params_start(), end: v.parsed_end }
+}
+
+/// Zero-allocation cursor over a comma-separated `Accept` header byte slice.
+@derive(Copy, Eq, Show)
+pub struct MediaTypeListBytes {
+    /// Current byte offset into the input slice.
+    pub pos: u64,
+    /// Exclusive end byte offset of the input slice.
+    pub end: u64,
+}
+
+/// Construct a zero-allocation [[MediaTypeListBytes]] over `input[start..end]`.
+@inline(always)
+pub fn MediaTypeListBytes.new_range(start: u64, end: u64) -> MediaTypeListBytes {
+    MediaTypeListBytes { pos: start, end }
+}
+
+/// Construct a zero-allocation [[MediaTypeListBytes]] over all of `input`.
+@inline(always)
+pub fn MediaTypeListBytes.new(input: [u8]) -> MediaTypeListBytes {
+    MediaTypeListBytes { pos: 0u64, end: input.len() }
+}
+
+// ---------------------------------------------------------------------------
+// Borrowed `str`-Backed Types (`Name`, `Value`, `Param`, `MediaType`, Iterators)
+// ---------------------------------------------------------------------------
+
+/// A validated RFC 6838 media-type name (borrowed `view str`, zero heap allocations).
+///
+/// Comparisons (`Eq`, `Ord`) and `Hash` are ASCII case-insensitive; the original
+/// letter case is preserved by `as_str()` and `Show`.
+@derive(Copy)
+pub struct Name {
+    priv raw: view str,
+}
+
+/// Construct a [[Name]] from `s`, returning `.None` if `s` is not a valid restricted name.
+@inline(always)
+pub fn Name.new(s: str) -> Option<Name> from { s } {
+    if is_restricted_name(s) {
+        .Some(Name { raw: s })
+    } else {
+        .None
+    }
+}
+
+/// Construct a [[Name]] without validation (for compile-time constants and internal validated slices).
+@inline(always)
+pub fn Name.new_unchecked(s: str) -> Name from { s } {
+    Name { raw: s }
+}
+
+/// Borrow the underlying string slice with its original letter case.
+@inline(always)
+pub fn Name.as_str(n: Name) -> view str from { n } {
+    n.raw
+}
+
+/// Byte length of the name (`1..=127` for valid names).
+@inline(always)
+pub fn Name.len(n: Name) -> u64 {
+    n.raw.len()
+}
+
+/// Compare a [[Name]] ASCII case-insensitively against a raw `str`.
+@inline(always)
+pub fn Name.eq_str(n: Name, other: str) -> bool {
+    eq_bytes_icase(n.raw, other)
+}
+
+impl std.Eq for Name {
+    @inline(always)
+    fn eq(a: Self, b: Self) -> bool {
+        eq_bytes_icase(a.raw, b.raw)
+    }
+}
+
+impl std.Ord for Name {
+    @inline(always)
+    fn cmp(a: Self, b: Self) -> Ordering {
+        cmp_bytes_icase(a.raw, b.raw)
+    }
+
+    @inline(always)
+    fn unordered(_v: Self) -> bool {
+        false
+    }
+}
+
+impl std.Hash for Name {
+    @inline(always)
+    fn hash(v: Self) -> u64 {
+        hash_bytes_icase_from(std.hash.FNV_BASIS, v.raw)
+    }
+}
+
+impl std.Show for Name {
+    @inline(always)
+    fn show(x: Self, mut s: str) {
+        s.push(x.raw)
+    }
+}
+
+/// A validated media-type parameter value (borrowed `view str`, zero heap allocations).
+///
+/// Accepts both unquoted restricted strings and RFC 9110 quoted-strings (`"..."`).
+/// Comparisons (`Eq`, `Ord`) and `Hash` compare the **unquoted** value case-sensitively,
+/// matching `mediatype 0.23.0`.
+@derive(Copy)
+pub struct Value {
+    priv raw: view str,
+}
+
+/// Construct a [[Value]] without validation (for compile-time constants and internal validated slices).
+@inline(always)
+pub fn Value.new_unchecked(s: str) -> Value from { s } {
+    Value { raw: s }
+}
+
+/// Borrow the underlying raw string slice (including enclosing quotes if quoted).
+@inline(always)
+pub fn Value.as_str(v: Value) -> view str from { v } {
+    v.raw
+}
+
+/// Returns `true` if the value is represented as a quoted-string (`"..."`).
+@inline(always)
+pub fn Value.is_quoted(v: Value) -> bool {
+    let bs: [u8] = v.raw
+    bs.len() >= 2u64 && bs[0u64] == 0x22u8
+}
+
+/// Byte length of the raw representation.
+@inline(always)
+pub fn Value.len(v: Value) -> u64 {
+    v.raw.len()
+}
+
+impl std.Show for Value {
+    @inline(always)
+    fn show(x: Self, mut s: str) {
+        s.push(x.raw)
+    }
+}
+
+/// A single borrowed `(name, value)` parameter pair yielded by [[ParamsIter]].
+@derive(Copy)
+pub struct Param {
+    /// Parameter name (ASCII case-insensitive comparison).
+    pub name: Name,
+    /// Parameter value (unquoted case-sensitive comparison).
+    pub value: Value,
+}
+
+/// Zero-allocation iterator over the parameters of a [[MediaType]] or [[MediaTypeBuf]].
+@derive(Copy)
+pub struct ParamsIter {
+    priv raw: view str,
+    priv pos: u64,
+}
+
+/// A zero-allocation borrowed RFC 6838 / RFC 9110 MIME media type.
+///
+/// Preserves the original letter case of the input string while performing
+/// case-insensitive `Eq` and `Hash` (except parameter values, which are compared
+/// unquoted and case-sensitively with last-value-wins deduplication).
+pub struct MediaType {
+    /// Top-level type (e.g., `text`, `application`, `image`, `*`).
+    pub ty: Name,
+    /// Subtype (e.g., `plain`, `svg`, `ld`, `vnd.api`).
+    pub subty: Name,
+    /// Optional structured syntax suffix without leading `+` (e.g., `Some(xml)`, `Some(json)`).
+    pub suffix: Option<Name>,
+    priv params_raw: view str,
+    priv parsed_len: u64,
+    priv num_params: u64,
+}
+
+/// Construct a [[MediaType]] from a top-level type and subtype with no suffix or parameters.
+@inline(always)
+pub fn MediaType.new(ty: Name, subty: Name) -> MediaType from { ty, subty } {
+    let plen: u64 = ty.len() + 1u64 + subty.len()
+    MediaType {
+        ty,
+        subty,
+        suffix: .None,
+        params_raw: "",
+        parsed_len: plen,
+        num_params: 0u64,
+    }
+}
+
+/// Construct a [[MediaType]] from `ty`, `subty`, and an optional structured syntax `suffix`.
+@inline(always)
+pub fn MediaType.with_suffix(ty: Name, subty: Name, suffix: Option<Name>) -> MediaType from { ty, subty, suffix } {
+    let base: u64 = ty.len() + 1u64 + subty.len()
+    let plen: u64 = match suffix {
+        .Some(sf) => base + 1u64 + sf.len(),
+        .None => base,
+    }
+    MediaType {
+        ty,
+        subty,
+        suffix,
+        params_raw: "",
+        parsed_len: plen,
+        num_params: 0u64,
+    }
+}
+
+/// Return a [[MediaType]] without any parameters (preserving original letter case).
+@inline(always)
+pub fn MediaType.essence(mt: MediaType) -> MediaType from { mt } {
+    let base: u64 = mt.ty.len() + 1u64 + mt.subty.len()
+    let plen: u64 = match mt.suffix {
+        .Some(sf) => base + 1u64 + sf.len(),
+        .None => base,
+    }
+    MediaType {
+        ty: mt.ty,
+        subty: mt.subty,
+        suffix: mt.suffix,
+        params_raw: "",
+        parsed_len: plen,
+        num_params: 0u64,
+    }
+}
+
+/// Return the number of parsed parameters on this [[MediaType]].
+@inline(always)
+pub fn MediaType.param_count(mt: MediaType) -> u64 {
+    mt.num_params
+}
+
+/// Return the trimmed byte length parsed from the original string.
+@inline(always)
+pub fn MediaType.parsed_len(mt: MediaType) -> u64 {
+    mt.parsed_len
+}
+
+/// Create a zero-allocation [[ParamsIter]] over this media type's parameters.
+@inline(always)
+pub fn MediaType.params(mt: MediaType) -> ParamsIter from { mt } {
+    ParamsIter { raw: mt.params_raw, pos: 0u64 }
+}
+
+/// Zero-allocation iterator over a comma-separated list of [[MediaType]] values
+/// (HTTP `Accept` header, RFC 9110 §12.5.1 / RFC 7231 §5.3.2).
+@derive(Copy)
+pub struct MediaTypeList {
+    priv rest: view str,
+}
+
+/// Construct a [[MediaTypeList]] borrowing `s` with zero heap allocations.
+@inline(always)
+pub fn MediaTypeList.new(s: str) -> MediaTypeList from { s } {
+    MediaTypeList { rest: s }
+}

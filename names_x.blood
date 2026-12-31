@@ -1,0 +1,59 @@
+/// Common unregistered subtypes starting with `x-` (`mediatype 0.23.0::names::x_`).
+namespace mediatype.names.x_
+
+/// `x-7z-compressed`
+pub const SEVEN_Z_COMPRESSED: str = "x-7z-compressed"
+/// `x-abiword`
+pub const ABIWORD: str = "x-abiword"
+/// `x-bzip`
+pub const BZIP: str = "x-bzip"
+/// `x-bzip2`
+pub const BZIP2: str = "x-bzip2"
+/// `x-csh`
+pub const CSH: str = "x-csh"
+/// `x-flv`
+pub const FLV: str = "x-flv"
+/// `x-font-ttf`
+pub const FONT_TTF: str = "x-font-ttf"
+/// `x-font-woff`
+pub const FONT_WOFF: str = "x-font-woff"
+/// `x-freearc`
+pub const FREEARC: str = "x-freearc"
+/// `x-gzip`
+pub const GZIP: str = "x-gzip"
+/// `x-httpd-php`
+pub const HTTPD_PHP: str = "x-httpd-php"
+/// `x-icon`
+pub const ICON: str = "x-icon"
+/// `x-javascript`
+pub const JAVASCRIPT: str = "x-javascript"
+/// `x-latex`
+pub const LATEX: str = "x-latex"
+/// `x-matroska`
+pub const MATROSKA: str = "x-matroska"
+/// `x-mpegurl`
+pub const MPEGURL: str = "x-mpegurl"
+/// `x-msvideo`
+pub const MSVIDEO: str = "x-msvideo"
+/// `x-ndjson`
+pub const NDJSON: str = "x-ndjson"
+/// `x-pem-file`
+pub const PEM_FILE: str = "x-pem-file"
+/// `x-pkcs12`
+pub const PKCS12: str = "x-pkcs12"
+/// `x-sh`
+pub const SH: str = "x-sh"
+/// `x-shockwave-flash`
+pub const SHOCKWAVE_FLASH: str = "x-shockwave-flash"
+/// `x-sql`
+pub const SQL: str = "x-sql"
+/// `x-subrip`
+pub const SUBRIP: str = "x-subrip"
+/// `x-tar`
+pub const TAR: str = "x-tar"
+/// `x-www-form-urlencoded`
+pub const WWW_FORM_URLENCODED: str = "x-www-form-urlencoded"
+/// `x-x509-ca-cert`
+pub const X509_CA_CERT: str = "x-x509-ca-cert"
+/// `x-yaml`
+pub const YAML: str = "x-yaml"

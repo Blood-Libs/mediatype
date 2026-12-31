@@ -1,0 +1,435 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property
+/// tests, and zero-trap fuzz suites for `mediatype`.
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_parse_and_params() -> u64 fails { MediaTypeError } {
+    // Includes >23-byte subtypes and >23-byte quoted values to prove zero heap allocs
+    // well past Blood's 23-byte SSO threshold.
+    let s1: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document; charset=\"UTF-8\"; boundary=\"----=_NextPart_000_0001_01C2A9A6.12345678\""
+    let m1: MediaType = MediaType.parse(s1)?
+    assert m1.ty.eq_str("application")
+    assert m1.subty.eq_str("vnd.openxmlformats-officedocument.wordprocessingml.document")
+    assert m1.suffix.is_none()
+    assert m1.param_count() == 2u64
+
+    let s2: str = "APPLICATION/LD+JSON ;  PROFILE=\"http://www.w3.org/ns/json-ld#expanded\" ; CHARSET=UTF-8 ; "
+    let m2: MediaType = MediaType.parse(s2)?
+    assert m2.suffix is .Some(sf) && sf.eq_str("json")
+    assert m2.get_param_str("charset") is .Some(cs) && cs.eq_unquoted("UTF-8")
+    assert m2.get_param_str("profile") is .Some(pr) && pr.eq_unquoted("http://www.w3.org/ns/json-ld#expanded")
+
+    let ess: MediaType = m2.essence()
+    assert ess.param_count() == 0u64
+    assert ess == MediaType.application_ld_json()
+
+    let it: ParamsIter = m1.params()
+    let total: u64 = 0u64
+    while it.next() is .Some(p) {
+        total += p.name.len() + p.value.len()
+    }
+
+    // Error paths must also allocate 0 heap bytes
+    assert (try MediaType.parse("invalid")).is_err()
+    assert (try MediaType.parse("text/plain; a=\"unclosed")).is_err()
+    assert (try MediaType.parse("text/plain; a=\"bad\r\nval\"")).is_err()
+
+    total + m1.parsed_len() + m2.parsed_len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_media_type_list() -> u64 {
+    let accept: str = "text/html, application/xhtml+xml, application/xml;q=0.9, application/vnd.api+json; version=\"2,0\"; ext=\"a\\\"b\\\\c\", */*;q=0.8"
+    let list: MediaTypeList = MediaTypeList.new(accept)
+    let ok_count: u64 = 0u64
+    let param_total: u64 = 0u64
+    while list.next() is .Some(res) {
+        if res is .Ok(mt) {
+            ok_count += 1u64
+            param_total += mt.param_count()
+        }
+    }
+    assert ok_count == 5u64
+    assert param_total == 4u64
+
+    // Byte-slice list iterator
+    let blist: MediaTypeListBytes = MediaTypeListBytes.new(accept)
+    let bok: u64 = 0u64
+    while blist.next(accept) is .Some(bres) {
+        if bres is .Ok(v) {
+            bok += 1u64
+            param_total += v.param_count.to_u64()
+        }
+    }
+    assert bok == 5u64
+    ok_count + param_total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_unquote_and_quote_into() -> u64 fails { FormatError } {
+    let out: [u8; 256] = [0u8; 256]
+    let .Some(v1) = Value.new("\"hello \\\"escaped\\\" \\\\ path; comma, and tab\twith long content past 23 bytes!\"") else {
+        return 0u64
+    }
+    let n1: u64 = v1.unquoted_into(mut out)?
+    assert std.bytes.eq(out[0u64..n1], "hello \"escaped\" \\ path; comma, and tab\twith long content past 23 bytes!")
+
+    let .Some(v2) = Value.new("\"plain-quoted-string-longer-than-twenty-three-bytes\"") else {
+        return 0u64
+    }
+    let n2: u64 = v2.unquoted_into(mut out)?
+    assert std.bytes.eq(out[0u64..n2], "plain-quoted-string-longer-than-twenty-three-bytes")
+
+    let n3: u64 = Value.quote_into("long value with spaces, \"quotes\", and ? marks > 23 bytes", mut out)?
+    assert n3 > 56u64
+
+    let n4: u64 = Value.quote_into("token-longer-than-twenty-three-bytes-no-quotes-needed", mut out)?
+    assert n4 == 53u64
+    n1 + n2 + n3 + n4
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_format_and_canonicalize_into() -> u64 fails { MediaTypeError, FormatError } {
+    let raw: str = "APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.SPREADSHEETML.SHEET+XML  ;  CHARSET=UTF-8 ; Profile=\"https://example.org/schema/v1\" ;  "
+    let mt: MediaType = MediaType.parse(raw)?
+    let out: [u8; 256] = [0u8; 256]
+
+    let n1: u64 = mt.format_into(mut out)?
+    let n2: u64 = mt.canonicalize_into(mut out)?
+    assert std.bytes.eq(
+        out[0u64..n2],
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet+xml; charset=UTF-8; profile=\"https://example.org/schema/v1\"",
+    )
+    let n3: u64 = mt.essence_into(mut out)?
+    assert n3 == 69u64
+
+    let v: MediaTypeView = parse_bytes(raw)?
+    let n4: u64 = v.canonicalize_into(raw, mut out)?
+    assert n4 == n2
+
+    let tiny: [u8; 8] = [0u8; 8]
+    assert (try mt.canonicalize_into(mut tiny)).is_err()
+    n1 + n2 + n3 + n4
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_eq_and_hash_with_duplicates() -> u64 fails { MediaTypeError } {
+    let a: MediaType = MediaType.parse(
+        "IMAGE/SVG+XML; charset=US-ASCII; alpha=\"first-long-value-over-23-bytes\"; BETA=1; alpha=\"second-\\\"escaped\\\"-value-over-23-bytes\"; CHARSET=\"UTF-8\"",
+    )?
+    let b: MediaType = MediaType.parse(
+        "image/svg+xml; beta=\"1\"; charset=UTF-8; ALPHA=\"second-\\\"escaped\\\"-value-over-23-bytes\"",
+    )?
+    assert a == b
+    let ha: u64 = std.Hash.hash(a)
+    let hb: u64 = std.Hash.hash(b)
+    assert ha == hb
+
+    let va: MediaTypeView = parse_bytes("IMAGE/SVG+XML; charset=US-ASCII; charset=\"UTF-8\"")?
+    let vb: MediaTypeView = parse_bytes("image/svg+xml; CHARSET=UTF-8")?
+    assert va.eq_view("IMAGE/SVG+XML; charset=US-ASCII; charset=\"UTF-8\"", vb, "image/svg+xml; CHARSET=UTF-8")
+    assert va.hash_view("IMAGE/SVG+XML; charset=US-ASCII; charset=\"UTF-8\"") == vb.hash_view("image/svg+xml; CHARSET=UTF-8")
+    ha
+}
+
+test "budget_zero_alloc_parse_and_params" {
+    assert proof_zero_alloc_parse_and_params()? > 200u64
+}
+
+test "budget_zero_alloc_media_type_list" {
+    assert proof_zero_alloc_media_type_list() == 13u64
+}
+
+test "budget_zero_alloc_unquote_and_quote_into" {
+    assert proof_zero_alloc_unquote_and_quote_into()? > 200u64
+}
+
+test "budget_zero_alloc_format_and_canonicalize_into" {
+    assert proof_zero_alloc_format_and_canonicalize_into()? > 400u64
+}
+
+test "budget_zero_alloc_eq_and_hash_with_duplicates" {
+    assert proof_zero_alloc_eq_and_hash_with_duplicates()? != 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_siphash() -> u64 fails { MediaTypeError } {
+    let key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([
+        1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+        9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+    ])
+    let m1: MediaType = MediaType.parse(
+        "APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.WORDPROCESSINGML.DOCUMENT+XML; CHARSET=\"UTF-8\"; B=\"a\\\"b\"",
+    )?
+    let m2: MediaType = MediaType.parse(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document+xml; b=\"a\\\"b\"; charset=UTF-8",
+    )?
+    let h1: u64 = std.SipHash.sip_hash(m1, key)
+    let h2: u64 = std.SipHash.sip_hash(m2, key)
+    assert h1 == h2
+    h1
+}
+
+test "budget_zero_alloc_siphash" {
+    assert proof_zero_alloc_siphash()? != 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property Tests
+// ---------------------------------------------------------------------------
+
+priv fn gen_name(mut t: std.Tape) -> str {
+    let first_chars: [u8; 16] = [
+        0x61u8, 0x62u8, 0x7Au8, 0x41u8, 0x4Du8, 0x5Au8, 0x30u8, 0x39u8,
+        0x2Au8, 0x78u8, 0x76u8, 0x6Eu8, 0x64u8, 0x74u8, 0x69u8, 0x6Du8,
+    ]
+    let body_chars: [u8; 20] = [
+        0x61u8, 0x62u8, 0x7Au8, 0x41u8, 0x5Au8, 0x30u8, 0x39u8, 0x2Du8,
+        0x2Eu8, 0x5Fu8, 0x21u8, 0x23u8, 0x24u8, 0x25u8, 0x26u8, 0x27u8,
+        0x2Au8, 0x5Eu8, 0x6Cu8, 0x44u8,
+    ]
+    let len: u64 = 1u64 + t.pick(20u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    b.push_byte(first_chars[t.pick(16u64)])
+    let i: u64 = 1u64
+    while i < len {
+        b.push_byte(body_chars[t.pick(20u64)])
+        i += 1u64
+    }
+    b.into_str_lossy()
+}
+
+priv fn gen_plain_value(mut t: std.Tape) -> str {
+    let segs: [str; 18] = [
+        "a", "Z", "0", "-", ".", "_", " ", "\"", "\\", ";", ",", "=", "?", "/",
+        "UTF-8", "é", "日", "\t",
+    ]
+    let count: u64 = t.pick(14u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    let i: u64 = 0u64
+    while i < count {
+        b.push_str(segs[t.pick(18u64)])
+        i += 1u64
+    }
+    b.into_str_lossy()
+}
+
+test "property_value_quote_unquote_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let plain: str = gen_plain_value(mut t)
+    let quoted: str = Value.quote(plain)
+
+    let out_q: [u8; 256] = [0u8; 256]
+    let qn: u64 = Value.quote_into(plain, mut out_q)?
+    assert std.bytes.eq(out_q[0u64..qn], quoted)
+
+    let .Some(val) = Value.new(quoted) else {
+        assert false
+        return
+    }
+    assert val.unquoted() == plain
+    assert val.eq_unquoted(plain)
+
+    let out_u: [u8; 256] = [0u8; 256]
+    let un: u64 = val.unquoted_into(mut out_u)?
+    assert std.bytes.eq(out_u[0u64..un], plain)
+}
+
+test "property_borrowed_owned_and_canonicalize_equivalence" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let ty: str = gen_name(mut t)
+    let subty: str = gen_name(mut t)
+    let has_sfx: bool = t.pick(2u64) == 1u64
+    let sfx: str = if has_sfx { gen_name(mut t) } else { "" }
+
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    b.push_str(ty)
+    b.push_byte(0x2Fu8)
+    b.push_str(subty)
+    if has_sfx {
+        b.push_byte(0x2Bu8)
+        b.push_str(sfx)
+    }
+    let pcount: u64 = t.pick(5u64)
+    let pi: u64 = 0u64
+    while pi < pcount {
+        if t.pick(2u64) == 1u64 {
+            b.push_str("  ;  ")
+        } else {
+            b.push_str("; ")
+        }
+        b.push_str(gen_name(mut t))
+        b.push_byte(0x3Du8)
+        b.push_str(Value.quote(gen_plain_value(mut t)))
+        pi += 1u64
+    }
+    if t.pick(2u64) == 1u64 {
+        b.push_str(";   ")
+    }
+    let raw: str = b.into_str_lossy()
+
+    // Borrowed MediaType, MediaTypeView, and owned MediaTypeBuf must all agree
+    let mt: MediaType = MediaType.parse(raw)?
+    let view: MediaTypeView = parse_bytes(raw)?
+    let owned: MediaTypeBuf = MediaTypeBuf.parse(raw)?
+
+    assert mt.param_count() == pcount
+    assert view.param_count.to_u64() == pcount
+    assert owned.param_count() == pcount
+    assert owned.eq_ref(mt)
+    assert std.Hash.hash(owned) == std.Hash.hash(mt)
+    assert view.hash_view(raw) == std.Hash.hash(mt)
+    assert mt.to_str() == owned.to_str()
+
+    // Canonicalize is idempotent and preserves semantic equality & hash
+    let canon: MediaTypeBuf = owned.canonicalize()
+    let canon2: MediaTypeBuf = canon.canonicalize()
+    assert canon.as_str() == canon2.as_str()
+    assert canon == owned
+    assert std.Hash.hash(canon) == std.Hash.hash(owned)
+
+    let buf_out: [u8; 512] = [0u8; 512]
+    let n_mt: u64 = mt.canonicalize_into(mut buf_out)?
+    assert std.bytes.eq(buf_out[0u64..n_mt], canon.as_str())
+    let n_vw: u64 = view.canonicalize_into(raw, mut buf_out)?
+    assert std.bytes.eq(buf_out[0u64..n_vw], canon.as_str())
+}
+
+test "property_param_permutation_invariance_eq_and_hash" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let k1: str = "alpha"
+    let k2: str = "BETA"
+    let k3: str = "Gamma-Key"
+    let v1: str = Value.quote(gen_plain_value(mut t))
+    let v2: str = Value.quote(gen_plain_value(mut t))
+    let v3: str = Value.quote(gen_plain_value(mut t))
+
+    let s1: str = "application/ld+json; $k1=$v1; $k2=$v2; $k3=$v3"
+    let s2: str = "APPLICATION/LD+JSON; gamma-key=$v3; ALPHA=old; beta=$v2; alpha=$v1"
+
+    let m1: MediaType = MediaType.parse(s1)?
+    let m2: MediaType = MediaType.parse(s2)?
+    assert m1 == m2
+    assert std.Hash.hash(m1) == std.Hash.hash(m2)
+
+    let o1: MediaTypeBuf = MediaTypeBuf.parse(s1)?
+    let o2: MediaTypeBuf = MediaTypeBuf.parse(s2)?
+    assert o1 == o2
+    assert std.Hash.hash(o1) == std.Hash.hash(o2)
+}
+
+test "property_media_type_list_roundtrip_with_quoted_commas" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let count: u64 = 1u64 + t.pick(5u64)
+    let expected: Vec<MediaTypeBuf> = Vec.with_capacity(count)
+    let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    let i: u64 = 0u64
+    while i < count {
+        if i > 0u64 {
+            hdr.push_str(", ")
+        }
+        let ty: str = gen_name(mut t)
+        let subty: str = gen_name(mut t)
+        let val: str = Value.quote(gen_plain_value(mut t))
+        let item: str = "$ty/$subty; p=$val"
+        hdr.push_str(item)
+        expected.push(MediaTypeBuf.parse(item)?)
+        i += 1u64
+    }
+    let full: str = hdr.into_str_lossy()
+    let list: MediaTypeList = MediaTypeList.new(full)
+    let idx: u64 = 0u64
+    while list.next() is .Some(res) {
+        let .Ok(mt) = res else {
+            assert false
+            return
+        }
+        assert expected[idx].eq_ref(mt)
+        idx += 1u64
+    }
+    assert idx == count
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzz Tests (Arbitrary Raw Bytes & Mutated Valid Inputs)
+// ---------------------------------------------------------------------------
+
+test "fuzz_arbitrary_bytes_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len: u64 = t.pick(160u64)
+    let raw: Vec<u8> = Vec.with_capacity(len)
+    let alphabet: [u8; 28] = [
+        0x2Fu8, 0x2Bu8, 0x3Bu8, 0x3Du8, 0x22u8, 0x5Cu8, 0x2Cu8, 0x20u8,
+        0x09u8, 0x0Au8, 0x0Du8, 0x00u8, 0x2Au8, 0x2Du8, 0x2Eu8, 0x61u8,
+        0x7Au8, 0x41u8, 0x5Au8, 0x30u8, 0x39u8, 0x21u8, 0x25u8, 0x27u8,
+        0x7Fu8, 0x80u8, 0xC3u8, 0xFFu8,
+    ]
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = if t.pick(4u64) == 0u64 {
+            t.pick(256u64).to_u8()
+        } else {
+            alphabet[t.pick(28u64)]
+        }
+        raw.push(b)
+        i += 1u64
+    }
+
+    let sl: [u8] = raw.view_of()
+    let out: [u8; 256] = [0u8; 256]
+    if (try parse_bytes(sl)) is .Ok(v) {
+        let _ = v.hash_view(sl)
+        let _ = try v.format_into(sl, mut out)
+        let _ = try v.canonicalize_into(sl, mut out)
+        let _ = try v.essence_into(sl, mut out)
+        let it: ParamSpanIter = v.params()
+        let seen: u64 = 0u64
+        while it.next(sl) is .Some(sp) {
+            let _ = try unquote_bytes_into(sl[sp.value_start..sp.value_end], mut out)
+            seen += 1u64
+        }
+        assert seen == v.param_count.to_u64()
+    }
+
+    let bl: MediaTypeListBytes = MediaTypeListBytes.new(sl)
+    let _ = bl.size_hint(sl)
+    while bl.next(sl) is .Some(item) {
+        if item is .Ok(v2) {
+            assert v2.parsed_end <= len
+        }
+    }
+
+    let lossy: str = std.bytes.Bytes.from_vec(move raw).into_str_lossy()
+    let r_mt: Result<MediaType, MediaTypeError> = try MediaType.parse(lossy)
+    let r_buf: Result<MediaTypeBuf, MediaTypeError> = try MediaTypeBuf.parse(lossy)
+    match (r_mt, r_buf) {
+        (.Ok(m), .Ok(b)) => {
+            assert b.eq_ref(m)
+            assert std.Hash.hash(b) == std.Hash.hash(m)
+        },
+        (.Err(em), .Err(eb)) => assert em == eb,
+        _ => assert false,
+    }
+}
+
+test "fuzz_small_output_buffers_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let val: str = gen_plain_value(mut t)
+    let q: str = Value.quote(val)
+    let hdr: str = "APPLICATION/LD+JSON; CHARSET=$q"
+    let mt: MediaType = MediaType.parse(hdr)?
+    let cap: u64 = t.pick(24u64)
+    let small: std.bytes.Bytes = std.bytes.Bytes.zeroed(cap)
+    let _ = try mt.format_into(mut small.slice_mut(0u64, cap))
+    let _ = try mt.canonicalize_into(mut small.slice_mut(0u64, cap))
+    let _ = try mt.essence_into(mut small.slice_mut(0u64, cap))
+    let _ = try Value.quote_into(val, mut small.slice_mut(0u64, cap))
+    if Value.new(q) is .Some(vv) {
+        let _ = try vv.unquoted_into(mut small.slice_mut(0u64, cap))
+    }
+    assert cap < 24u64
+}

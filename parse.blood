@@ -1,0 +1,1231 @@
+/// Zero-allocation RFC 6838 / RFC 9110 MIME media-type parser, parameter
+/// iterators, `Accept` header list scanner, quoted-string unescaper/quoter,
+/// and case-insensitive / order-independent equality and hashing.
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// Quoted-String Parsing, Unescaping & Quoting (Zero-Allocation Core)
+// ---------------------------------------------------------------------------
+
+/// Validate the body of an HTTP quoted-string starting immediately after the
+/// opening `"` in `data[start..end]`.
+///
+/// Returns the number of bytes consumed after the opening `"` (including the
+/// closing `"`) on success, matching `mediatype 0.23.0::parse_quoted_value`.
+/// Rejects raw `\r` and `\n` (RFC 7230 §3.2.6 / RFC 9110 §5.6.4 CRLF-injection
+/// defense) and unterminated quotes with `.InvalidParamValue`.
+pub fn parse_quoted_value_bytes(data: [u8], start: u64, end: u64) -> u64 fails { MediaTypeError } {
+    if start > end || end > data.len() {
+        fail .InvalidParamValue
+    }
+    let p: u64 = start
+    while p < end {
+        let hit: u64 = scan_quote_stop(data, p, end)
+        if hit >= end {
+            fail .InvalidParamValue
+        }
+        let b: u8 = data[hit]
+        if b == 0x22u8 {
+            return (hit - start) + 1u64
+        } else if b == 0x5Cu8 {
+            if hit + 1u64 >= end {
+                fail .InvalidParamValue
+            }
+            p = hit + 2u64
+        } else {
+            // Raw '\n' (0x0A) or '\r' (0x0D) outside escape — reject
+            fail .InvalidParamValue
+        }
+    }
+    fail .InvalidParamValue
+}
+
+/// Construct a validated [[Value]] from `s` with zero heap allocations.
+///
+/// Accepts:
+/// - Quoted strings `"..."` with at least 1 inner byte (i.e. `s.len() > 2`, matching
+///   `mediatype 0.23.0::Value::new` where `quoted.len() > 1`) and valid quoted-string syntax.
+/// - Unquoted restricted strings (all bytes valid restricted chars, including `""`).
+pub fn Value.new(s: str) -> Option<Value> from { s } {
+    let bs: [u8] = s
+    let n: u64 = bs.len()
+    if n > 0u64 && bs[0u64] == 0x22u8 {
+        if n > 2u64 {
+            let consumed: u64 = parse_quoted_value_bytes(bs, 1u64, n) catch {
+                MediaTypeError.InvalidTypeName => 0u64,
+                MediaTypeError.InvalidSubtypeName => 0u64,
+                MediaTypeError.InvalidSuffix => 0u64,
+                MediaTypeError.InvalidParams => 0u64,
+                MediaTypeError.InvalidParamName => 0u64,
+                MediaTypeError.InvalidParamValue => 0u64,
+            }
+            if consumed == n - 1u64 {
+                return .Some(Value { raw: s })
+            }
+        }
+        return .None
+    }
+    if scan_restricted_end(bs, 0u64, n) == n {
+        .Some(Value { raw: s })
+    } else {
+        .None
+    }
+}
+
+/// Unquote a raw parameter value byte slice `raw` (either unquoted or `"..."`) into
+/// `out[0..]` with zero heap allocations.
+///
+/// Returns the number of unquoted bytes written to `out`.
+pub fn unquote_bytes_into(raw: [u8], mut out: [u8]) -> u64 fails { FormatError } {
+    let n: u64 = raw.len()
+    let cap: u64 = out.len()
+    if n >= 2u64 && raw[0u64] == 0x22u8 && raw[n - 1u64] == 0x22u8 {
+        let start: u64 = 1u64
+        let end: u64 = n - 1u64
+        let first_bs: u64 = std.bytes.find_byte(raw, start, end, 0x5Cu8)
+        if first_bs >= end {
+            // Fast path: quoted without escapes — bulk copy inner slice
+            let inner_len: u64 = end - start
+            if inner_len > cap {
+                fail .BufferTooSmall { needed: inner_len, available: cap }
+            }
+            copy_bytes(raw, start, mut out, 0u64, inner_len)
+            return inner_len
+        }
+        let w: u64 = 0u64
+        let p: u64 = start
+        while p < end {
+            let bs: u64 = std.bytes.find_byte(raw, p, end, 0x5Cu8)
+            let chunk: u64 = bs - p
+            if chunk > 0u64 {
+                if w + chunk > cap {
+                    fail .BufferTooSmall { needed: w + chunk, available: cap }
+                }
+                copy_bytes(raw, p, mut out, w, chunk)
+                w += chunk
+            }
+            if bs >= end {
+                break
+            }
+            if bs + 1u64 < end {
+                if w + 1u64 > cap {
+                    fail .BufferTooSmall { needed: w + 1u64, available: cap }
+                }
+                out[w] = raw[bs + 1u64]
+                w += 1u64
+                p = bs + 2u64
+            } else {
+                // Trailing lone backslash (only possible on unchecked values): stop
+                break
+            }
+        }
+        w
+    } else {
+        if n > cap {
+            fail .BufferTooSmall { needed: n, available: cap }
+        }
+        copy_bytes(raw, 0u64, mut out, 0u64, n)
+        n
+    }
+}
+
+/// Unquote [[Value]] into a caller-supplied `[u8]` buffer with zero heap allocations.
+@inline(always)
+pub fn Value.unquoted_into(v: Value, mut out: [u8]) -> u64 fails { FormatError } {
+    unquote_bytes_into(v.raw, mut out)?
+}
+
+/// Return a zero-copy `view str` of the unquoted value when no backslash unescaping
+/// is needed, or `.None` when the quoted value contains `\` escape sequences.
+pub fn Value.unquoted_view(v: Value) -> Option<view str> from { v } {
+    let bs: [u8] = v.raw
+    let n: u64 = bs.len()
+    if n >= 2u64 && bs[0u64] == 0x22u8 && bs[n - 1u64] == 0x22u8 {
+        let end: u64 = n - 1u64
+        if std.bytes.find_byte(bs, 1u64, end, 0x5Cu8) >= end {
+            .Some(v.raw[1u64..end])
+        } else {
+            .None
+        }
+    } else {
+        .Some(v.raw)
+    }
+}
+
+/// Return the unquoted string as an owned `str` (matching `mediatype 0.23.0::Value::unquoted_str`).
+pub fn Value.unquoted(v: Value) -> str {
+    if v.unquoted_view() is .Some(vw) {
+        return vw.to_owned()
+    }
+    let raw: [u8] = v.raw
+    let n: u64 = raw.len()
+    let end: u64 = n - 1u64
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - 1u64)
+    let p: u64 = 1u64
+    while p < end {
+        let bs: u64 = std.bytes.find_byte(raw, p, end, 0x5Cu8)
+        if bs > p {
+            b.push_bytes(raw[p..bs])
+        }
+        if bs >= end {
+            break
+        }
+        if bs + 1u64 < end {
+            b.push_byte(raw[bs + 1u64])
+            p = bs + 2u64
+        } else {
+            break
+        }
+    }
+    b.into_str_lossy()
+}
+
+/// Quote a raw byte slice `src` into `out[0..]` following `mediatype 0.23.0::Value::quote`
+/// with zero heap allocations:
+/// - If every byte is a valid restricted character (including empty slice), copies verbatim.
+/// - Otherwise wraps in `"..."` and escapes every UTF-8 character that is neither a
+///   restricted character nor ASCII space (`' '`) with a leading `\`.
+pub fn quote_bytes_into(src: [u8], mut out: [u8]) -> u64 fails { FormatError } {
+    let n: u64 = src.len()
+    let cap: u64 = out.len()
+    if scan_restricted_end(src, 0u64, n) == n {
+        if n > cap {
+            fail .BufferTooSmall { needed: n, available: cap }
+        }
+        copy_bytes(src, 0u64, mut out, 0u64, n)
+        return n
+    }
+    let w: u64 = 0u64
+    if w >= cap {
+        fail .BufferTooSmall { needed: n + 2u64, available: cap }
+    }
+    out[w] = 0x22u8
+    w += 1u64
+
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = src[i]
+        if b < 0x80u8 {
+            if RESTRICTED_CHAR_LUT[b.to_u64()] != 0u8 || b == 0x20u8 {
+                if w >= cap {
+                    fail .BufferTooSmall { needed: w + 1u64, available: cap }
+                }
+                out[w] = b
+                w += 1u64
+            } else {
+                if w + 2u64 > cap {
+                    fail .BufferTooSmall { needed: w + 2u64, available: cap }
+                }
+                out[w] = 0x5Cu8
+                out[w + 1u64] = b
+                w += 2u64
+            }
+            i += 1u64
+        } else {
+            // Non-ASCII UTF-8 character: prefix the whole character with one '\'
+            // (matching Rust `s.chars().flat_map(|c| vec!['\\', c])`).
+            let clen: u64 = if (b & 0xE0u8) == 0xC0u8 {
+                2u64
+            } else if (b & 0xF0u8) == 0xE0u8 {
+                3u64
+            } else if (b & 0xF8u8) == 0xF0u8 {
+                4u64
+            } else {
+                1u64
+            }
+            let take: u64 = if i + clen <= n { clen } else { n - i }
+            if w + 1u64 + take > cap {
+                fail .BufferTooSmall { needed: w + 1u64 + take, available: cap }
+            }
+            out[w] = 0x5Cu8
+            w += 1u64
+            copy_bytes(src, i, mut out, w, take)
+            w += take
+            i += take
+        }
+    }
+
+    if w >= cap {
+        fail .BufferTooSmall { needed: w + 1u64, available: cap }
+    }
+    out[w] = 0x22u8
+    w += 1u64
+    w
+}
+
+/// Quote `s` if necessary into a caller-supplied `[u8]` buffer with zero heap allocations.
+@inline(always)
+pub fn Value.quote_into(s: str, mut out: [u8]) -> u64 fails { FormatError } {
+    quote_bytes_into(s, mut out)?
+}
+
+/// Generate a quoted string if necessary as an owned `str` (matching `mediatype 0.23.0::Value::quote`).
+pub fn Value.quote(s: str) -> str {
+    let src: [u8] = s
+    let n: u64 = src.len()
+    if scan_restricted_end(src, 0u64, n) == n {
+        return s.clone()
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 8u64)
+    b.push_byte(0x22u8)
+    let i: u64 = 0u64
+    while i < n {
+        let ch: u8 = src[i]
+        if ch < 0x80u8 {
+            if RESTRICTED_CHAR_LUT[ch.to_u64()] != 0u8 || ch == 0x20u8 {
+                b.push_byte(ch)
+            } else {
+                b.push_byte(0x5Cu8)
+                b.push_byte(ch)
+            }
+            i += 1u64
+        } else {
+            let clen: u64 = if (ch & 0xE0u8) == 0xC0u8 {
+                2u64
+            } else if (ch & 0xF0u8) == 0xE0u8 {
+                3u64
+            } else if (ch & 0xF8u8) == 0xF0u8 {
+                4u64
+            } else {
+                1u64
+            }
+            let take: u64 = if i + clen <= n { clen } else { n - i }
+            b.push_byte(0x5Cu8)
+            b.push_bytes(src[i..i + take])
+            i += take
+        }
+    }
+    b.push_byte(0x22u8)
+    b.into_str_lossy()
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Streaming Unquoted Comparison & Hashing for `Value`
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct UnquotedCursor {
+    pub pos: u64,
+    pub end: u64,
+    pub unescape: bool,
+}
+
+@inline(always)
+priv fn unquoted_cursor_new(raw: [u8]) -> UnquotedCursor {
+    let n: u64 = raw.len()
+    if n >= 2u64 && raw[0u64] == 0x22u8 && raw[n - 1u64] == 0x22u8 {
+        UnquotedCursor { pos: 1u64, end: n - 1u64, unescape: true }
+    } else {
+        UnquotedCursor { pos: 0u64, end: n, unescape: false }
+    }
+}
+
+@inline(always)
+priv fn unquoted_cursor_next(mut c: UnquotedCursor, raw: [u8]) -> Option<u8> {
+    if c.pos >= c.end {
+        return .None
+    }
+    let ch: u8 = raw[c.pos]
+    if c.unescape && ch == 0x5Cu8 {
+        c.pos += 1u64
+        if c.pos >= c.end {
+            return .None
+        }
+        let esc: u8 = raw[c.pos]
+        c.pos += 1u64
+        .Some(esc)
+    } else {
+        c.pos += 1u64
+        .Some(ch)
+    }
+}
+
+/// Zero-allocation unquoted case-sensitive equality between two raw parameter value slices.
+priv fn eq_value_bytes(a: [u8], b: [u8]) -> bool {
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    let qa: bool = na >= 2u64 && a[0u64] == 0x22u8 && a[na - 1u64] == 0x22u8
+    let qb: bool = nb >= 2u64 && b[0u64] == 0x22u8 && b[nb - 1u64] == 0x22u8
+    if !qa && !qb {
+        return std.bytes.eq(a, b)
+    }
+    let a_start: u64 = if qa { 1u64 } else { 0u64 }
+    let a_end: u64 = if qa { na - 1u64 } else { na }
+    let b_start: u64 = if qb { 1u64 } else { 0u64 }
+    let b_end: u64 = if qb { nb - 1u64 } else { nb }
+    let a_esc: bool = qa && std.bytes.find_byte(a, a_start, a_end, 0x5Cu8) < a_end
+    let b_esc: bool = qb && std.bytes.find_byte(b, b_start, b_end, 0x5Cu8) < b_end
+    if !a_esc && !b_esc {
+        return std.bytes.eq(a[a_start..a_end], b[b_start..b_end])
+    }
+    let ca: UnquotedCursor = UnquotedCursor { pos: a_start, end: a_end, unescape: a_esc }
+    let cb: UnquotedCursor = UnquotedCursor { pos: b_start, end: b_end, unescape: b_esc }
+    while true {
+        let ba: Option<u8> = unquoted_cursor_next(mut ca, a)
+        let bb: Option<u8> = unquoted_cursor_next(mut cb, b)
+        match (ba, bb) {
+            (.None, .None) => return true,
+            (.Some(xa), .Some(xb)) => {
+                if xa != xb {
+                    return false
+                }
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Zero-allocation unquoted case-sensitive equality between a raw parameter value and an
+/// already-unquoted plain string slice `plain`.
+priv fn eq_value_plain_bytes(raw: [u8], plain: [u8]) -> bool {
+    let n: u64 = raw.len()
+    let q: bool = n >= 2u64 && raw[0u64] == 0x22u8 && raw[n - 1u64] == 0x22u8
+    if !q {
+        return std.bytes.eq(raw, plain)
+    }
+    let start: u64 = 1u64
+    let end: u64 = n - 1u64
+    if std.bytes.find_byte(raw, start, end, 0x5Cu8) >= end {
+        return std.bytes.eq(raw[start..end], plain)
+    }
+    let c: UnquotedCursor = UnquotedCursor { pos: start, end, unescape: true }
+    let i: u64 = 0u64
+    let plen: u64 = plain.len()
+    while unquoted_cursor_next(mut c, raw) is .Some(b) {
+        if i >= plen || plain[i] != b {
+            return false
+        }
+        i += 1u64
+    }
+    i == plen
+}
+
+/// Zero-allocation unquoted case-sensitive lexicographic ordering between two raw value slices.
+priv fn cmp_value_bytes(a: [u8], b: [u8]) -> Ordering {
+    let ca: UnquotedCursor = unquoted_cursor_new(a)
+    let cb: UnquotedCursor = unquoted_cursor_new(b)
+    while true {
+        let ba: Option<u8> = unquoted_cursor_next(mut ca, a)
+        let bb: Option<u8> = unquoted_cursor_next(mut cb, b)
+        match (ba, bb) {
+            (.None, .None) => return .Equal,
+            (.None, .Some(_)) => return .Less,
+            (.Some(_), .None) => return .Greater,
+            (.Some(xa), .Some(xb)) => {
+                if xa < xb {
+                    return .Less
+                }
+                if xa > xb {
+                    return .Greater
+                }
+            },
+        }
+    }
+    .Equal
+}
+
+/// Zero-allocation 64-bit FNV-1a hash of the unquoted bytes of a raw parameter value.
+@overflow(wrap)
+priv fn hash_value_bytes(raw: [u8]) -> u64 {
+    let n: u64 = raw.len()
+    let q: bool = n >= 2u64 && raw[0u64] == 0x22u8 && raw[n - 1u64] == 0x22u8
+    if !q {
+        return std.hash.fnv1a(raw)
+    }
+    let start: u64 = 1u64
+    let end: u64 = n - 1u64
+    if std.bytes.find_byte(raw, start, end, 0x5Cu8) >= end {
+        return std.hash.fnv1a(raw[start..end])
+    }
+    let h: u64 = std.hash.FNV_BASIS
+    let c: UnquotedCursor = UnquotedCursor { pos: start, end, unescape: true }
+    while unquoted_cursor_next(mut c, raw) is .Some(b) {
+        h = (h ^ b.to_u64()) * std.hash.FNV_PRIME
+    }
+    h
+}
+
+/// Compare [[Value]]'s unquoted content case-sensitively against a plain `str` (zero allocs).
+@inline(always)
+pub fn Value.eq_unquoted(v: Value, plain: str) -> bool {
+    eq_value_plain_bytes(v.raw, plain)
+}
+
+impl std.Eq for Value {
+    @inline(always)
+    fn eq(a: Self, b: Self) -> bool {
+        eq_value_bytes(a.raw, b.raw)
+    }
+}
+
+impl std.Ord for Value {
+    @inline(always)
+    fn cmp(a: Self, b: Self) -> Ordering {
+        cmp_value_bytes(a.raw, b.raw)
+    }
+
+    @inline(always)
+    fn unordered(_v: Self) -> bool {
+        false
+    }
+}
+
+impl std.Hash for Value {
+    @inline(always)
+    fn hash(v: Self) -> u64 {
+        hash_value_bytes(v.raw)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Core Media-Type Parser (`[u8]` Zero-Allocation Engine)
+// ---------------------------------------------------------------------------
+
+/// Parse a single parameter starting at `data[offset..end]`.
+/// Returns `.None` when only OWS (or a single trailing `;` + OWS) remains.
+priv fn parse_one_param_bytes(
+    data: [u8],
+    offset: u64,
+    end: u64,
+) -> Option<ParamSpan> fails { MediaTypeError } {
+    let p: u64 = skip_ows(data, offset, end)
+    if p >= end {
+        return .None
+    }
+    if data[p] != 0x3Bu8 {
+        fail .InvalidParams
+    }
+    let right_start: u64 = p + 1u64
+    let key_start: u64 = skip_ows(data, right_start, end)
+    if key_start >= end {
+        return .None
+    }
+    let eq_pos: u64 = std.bytes.find_byte(data, key_start, end, 0x3Du8)
+    if eq_pos >= end {
+        fail .InvalidParams
+    }
+    if !is_restricted_name_bytes(data, key_start, eq_pos) {
+        fail .InvalidParamName
+    }
+    let val_start: u64 = eq_pos + 1u64
+    if val_start < end && data[val_start] == 0x22u8 {
+        let qlen: u64 = parse_quoted_value_bytes(data, val_start + 1u64, end)?
+        let val_end: u64 = val_start + 1u64 + qlen
+        let inner_end: u64 = val_end - 1u64
+        let has_esc: bool = std.bytes.find_byte(data, val_start + 1u64, inner_end, 0x5Cu8) < inner_end
+        .Some(ParamSpan {
+            name_start: key_start,
+            name_end: eq_pos,
+            value_start: val_start,
+            value_end: val_end,
+            quoted: true,
+            has_escapes: has_esc,
+        })
+    } else {
+        let val_end: u64 = scan_restricted_end(data, val_start, end)
+        .Some(ParamSpan {
+            name_start: key_start,
+            name_end: eq_pos,
+            value_start: val_start,
+            value_end: val_end,
+            quoted: false,
+            has_escapes: false,
+        })
+    }
+}
+
+/// Parse an RFC 6838 / RFC 9110 media type in `data[start..end]` with zero heap allocations.
+///
+/// Exact semantic parity with `mediatype 0.23.0::Indices::parse`:
+/// - `ty` and `subty` must be valid restricted names (`<= 127` bytes, starting with alnum or `*`).
+/// - If `+` appears in the subtype token, the LAST `+` splits `subty` and `suffix`.
+/// - Trailing `+` with empty suffix leaves `+` for parameter parsing, yielding `InvalidParams`.
+/// - Invalid non-empty suffix yields `InvalidSuffix`.
+/// - Parameters allow leading/trailing OWS around `;`, reject raw `\r`/`\n` in quoted values,
+///   and accept an optional single trailing `;` (plus trailing OWS).
+pub fn parse_bytes_range(
+    data: [u8],
+    start: u64,
+    end: u64,
+) -> MediaTypeView fails { MediaTypeError } {
+    if start > end || end > data.len() {
+        fail .InvalidTypeName
+    }
+    let rem: u64 = end - start
+    let slash_lim: u64 = if rem > MAX_NAME_LENGTH + 1u64 {
+        start + MAX_NAME_LENGTH + 1u64
+    } else {
+        end
+    }
+    let slash: u64 = std.bytes.find_byte(data, start, slash_lim, 0x2Fu8)
+    if slash >= slash_lim {
+        fail .InvalidTypeName
+    }
+    if !is_restricted_name_bytes(data, start, slash) {
+        fail .InvalidTypeName
+    }
+
+    let right_start: u64 = slash + 1u64
+    let suffix_end: u64 = scan_restricted_end(data, right_start, end)
+
+    // Find last '+' in data[right_start..suffix_end]
+    let plus_pos: u64 = suffix_end
+    let has_plus: bool = false
+    let scan_p: u64 = suffix_end
+    while scan_p > right_start {
+        scan_p -= 1u64
+        if data[scan_p] == 0x2Bu8 {
+            plus_pos = scan_p
+            has_plus = true
+            break
+        }
+    }
+
+    let subty_start: u64 = right_start
+    let subty_end: u64 = if has_plus { plus_pos } else { suffix_end }
+    let suffix_start: u64 = if has_plus { plus_pos + 1u64 } else { suffix_end }
+    let suffix_len: u64 = suffix_end - suffix_start
+
+    if !is_restricted_name_bytes(data, subty_start, subty_end) {
+        fail .InvalidSubtypeName
+    }
+
+    let has_suffix: bool = suffix_len > 0u64
+    if has_suffix && !is_restricted_name_bytes(data, suffix_start, suffix_end) {
+        fail .InvalidSuffix
+    }
+
+    let params_start: u64 = if has_suffix { suffix_end } else { subty_end }
+    let parsed_end: u64 = params_start
+    let param_count: u64 = 0u64
+
+    if params_start < end {
+        let offset: u64 = params_start
+        while parse_one_param_bytes(data, offset, end)? is .Some(sp) {
+            parsed_end = sp.value_end
+            offset = sp.value_end
+            param_count += 1u64
+        }
+    }
+
+    MediaTypeView {
+        start,
+        parsed_end,
+        param_count: param_count.to_u32(),
+        ty_len: (slash - start).to_u8(),
+        subty_len: (subty_end - subty_start).to_u8(),
+        suffix_len: if has_suffix { suffix_len.to_u8() } else { 0u8 },
+    }
+}
+
+/// Parse an RFC 6838 / RFC 9110 media type from the full byte slice `data` with zero heap allocations.
+@inline(always)
+pub fn parse_bytes(data: [u8]) -> MediaTypeView fails { MediaTypeError } {
+    parse_bytes_range(data, 0u64, data.len())?
+}
+
+/// Parse a borrowed [[MediaType]] from `s` with zero heap allocations.
+///
+/// Validates type, subtype, optional `+suffix`, and all parameters in a single pass
+/// without allocating a parameter vector or copying strings.
+pub fn MediaType.parse(s: str) -> MediaType from { s } fails { MediaTypeError } {
+    let bs: [u8] = s
+    let v: MediaTypeView = parse_bytes_range(bs, 0u64, bs.len())?
+    let suffix: Option<Name> = if v.has_suffix() {
+        .Some(Name { raw: s[v.suffix_start()..v.suffix_end()] })
+    } else {
+        .None
+    }
+    MediaType {
+        ty: Name { raw: s[v.ty_start()..v.ty_end()] },
+        subty: Name { raw: s[v.subty_start()..v.subty_end()] },
+        suffix,
+        params_raw: s[v.params_start()..v.parsed_end],
+        parsed_len: v.parsed_end,
+        num_params: v.param_count.to_u64(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Parameter Iterators & Lookups
+// ---------------------------------------------------------------------------
+
+/// Advance over one already-validated parameter starting at `data[pos..end]`.
+priv fn next_validated_param(data: [u8], pos: u64, end: u64) -> Option<ParamSpan> {
+    if pos >= end || end > data.len() {
+        return .None
+    }
+    let semi: u64 = skip_ows(data, pos, end)
+    if semi >= end || data[semi] != 0x3Bu8 {
+        return .None
+    }
+    let key_start: u64 = skip_ows(data, semi + 1u64, end)
+    if key_start >= end {
+        return .None
+    }
+    let eq_pos: u64 = std.bytes.find_byte(data, key_start, end, 0x3Du8)
+    if eq_pos >= end {
+        return .None
+    }
+    let val_start: u64 = eq_pos + 1u64
+    if val_start < end && data[val_start] == 0x22u8 {
+        let p: u64 = val_start + 1u64
+        let has_esc: bool = false
+        while p < end {
+            let hit: u64 = std.bytes.find_byte2(data, p, end, 0x22u8, 0x5Cu8)
+            if hit >= end {
+                return .None
+            }
+            if data[hit] == 0x5Cu8 {
+                has_esc = true
+                if hit + 1u64 >= end {
+                    return .None
+                }
+                p = hit + 2u64
+            } else {
+                let val_end: u64 = hit + 1u64
+                return .Some(ParamSpan {
+                    name_start: key_start,
+                    name_end: eq_pos,
+                    value_start: val_start,
+                    value_end: val_end,
+                    quoted: true,
+                    has_escapes: has_esc,
+                })
+            }
+        }
+        .None
+    } else {
+        let val_end: u64 = scan_restricted_end(data, val_start, end)
+        .Some(ParamSpan {
+            name_start: key_start,
+            name_end: eq_pos,
+            value_start: val_start,
+            value_end: val_end,
+            quoted: false,
+            has_escapes: false,
+        })
+    }
+}
+
+/// Advance [[ParamSpanIter]] to the next [[ParamSpan]] in `input` with zero heap allocations.
+@inline(always)
+pub fn ParamSpanIter.next(mut it: ParamSpanIter, input: [u8]) -> Option<ParamSpan> {
+    let lim: u64 = if it.end <= input.len() { it.end } else { input.len() }
+    let .Some(sp) = next_validated_param(input, it.pos, lim) else {
+        it.pos = lim
+        return .None
+    }
+    it.pos = sp.value_end
+    .Some(sp)
+}
+
+/// Advance [[ParamsIter]] to the next borrowed [[Param]] with zero heap allocations.
+pub fn ParamsIter.next(mut it: ParamsIter) -> Option<Param> from { it } {
+    let bs: [u8] = it.raw
+    let .Some(sp) = next_validated_param(bs, it.pos, bs.len()) else {
+        it.pos = bs.len()
+        return .None
+    }
+    it.pos = sp.value_end
+    .Some(Param {
+        name: Name { raw: it.raw[sp.name_start..sp.name_end] },
+        value: Value { raw: it.raw[sp.value_start..sp.value_end] },
+    })
+}
+
+/// Find the LAST parameter matching `name` (ASCII case-insensitive) in a [[MediaTypeView]]
+/// with zero heap allocations.
+pub fn MediaTypeView.get_param_span(
+    v: MediaTypeView,
+    input: [u8],
+    name: [u8],
+) -> Option<ParamSpan> {
+    if v.param_count == 0u32 {
+        return .None
+    }
+    let it: ParamSpanIter = v.params()
+    let found: Option<ParamSpan> = .None
+    while it.next(input) is .Some(sp) {
+        if eq_bytes_icase(input[sp.name_start..sp.name_end], name) {
+            found = .Some(sp)
+        }
+    }
+    found
+}
+
+/// Get the parameter value by [[Name]] (ASCII case-insensitive; last value wins on duplicates)
+/// with zero heap allocations.
+pub fn MediaType.get_param(mt: MediaType, name: Name) -> Option<Value> from { mt } {
+    if mt.num_params == 0u64 {
+        return .None
+    }
+    let bs: [u8] = mt.params_raw
+    let it: ParamSpanIter = ParamSpanIter { pos: 0u64, end: bs.len() }
+    let found_start: u64 = 0u64
+    let found_end: u64 = 0u64
+    let has_found: bool = false
+    while it.next(bs) is .Some(sp) {
+        if eq_bytes_icase(bs[sp.name_start..sp.name_end], name.raw) {
+            found_start = sp.value_start
+            found_end = sp.value_end
+            has_found = true
+        }
+    }
+    if has_found {
+        .Some(Value { raw: mt.params_raw[found_start..found_end] })
+    } else {
+        .None
+    }
+}
+
+/// Convenience helper: look up a parameter by raw string name (ASCII case-insensitive).
+pub fn MediaType.get_param_str(mt: MediaType, name: str) -> Option<Value> from { mt } {
+    mt.get_param(Name { raw: name })
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation `Accept` Header `MediaTypeList` Scanner
+// ---------------------------------------------------------------------------
+
+/// Find the next comma-delimited segment in `data[pos..end]` while respecting
+/// RFC 9110 quoted-strings (`"` and `\"` inside quotes).
+/// Returns `.Some((seg_start, seg_end, next_pos))` or `.None` if only OWS remains.
+priv fn next_list_segment(data: [u8], pos: u64, end: u64) -> Option<(u64, u64, u64)> {
+    let seg_start: u64 = skip_ows(data, pos, end)
+    if seg_start >= end {
+        return .None
+    }
+    let p: u64 = seg_start
+    let quoted: bool = false
+    while p < end {
+        let hit: u64 = std.bytes.find_byte3(data, p, end, 0x22u8, 0x5Cu8, 0x2Cu8)
+        if hit >= end {
+            p = end
+            break
+        }
+        let b: u8 = data[hit]
+        if b == 0x22u8 {
+            quoted = !quoted
+            p = hit + 1u64
+        } else if b == 0x5Cu8 {
+            if quoted {
+                p = if hit + 2u64 <= end { hit + 2u64 } else { end }
+            } else {
+                p = hit + 1u64
+            }
+        } else {
+            // ',' (0x2C)
+            if !quoted {
+                p = hit
+                break
+            }
+            p = hit + 1u64
+        }
+    }
+    let seg_end: u64 = p
+    let next_pos: u64 = if seg_end < end { seg_end + 1u64 } else { end }
+    .Some((seg_start, seg_end, next_pos))
+}
+
+/// Advance [[MediaTypeListBytes]] to the next comma-separated media type in `input`
+/// with zero heap allocations.
+pub fn MediaTypeListBytes.next(
+    mut list: MediaTypeListBytes,
+    input: [u8],
+) -> Option<Result<MediaTypeView, MediaTypeError>> {
+    let lim: u64 = if list.end <= input.len() { list.end } else { input.len() }
+    let .Some((seg_start, seg_end, next_pos)) = next_list_segment(input, list.pos, lim) else {
+        list.pos = lim
+        return .None
+    }
+    list.pos = next_pos
+    .Some(try parse_bytes_range(input, seg_start, seg_end))
+}
+
+/// Upper-bound size hint `(0, comma_count + 1)` matching `mediatype 0.23.0::MediaTypeList::size_hint`.
+pub fn MediaTypeListBytes.size_hint(list: MediaTypeListBytes, input: [u8]) -> (u64, u64) {
+    let lim: u64 = if list.end <= input.len() { list.end } else { input.len() }
+    let p: u64 = list.pos
+    let commas: u64 = 0u64
+    while p < lim {
+        let hit: u64 = std.bytes.find_byte(input, p, lim, 0x2Cu8)
+        if hit >= lim {
+            break
+        }
+        commas += 1u64
+        p = hit + 1u64
+    }
+    (0u64, commas + 1u64)
+}
+
+/// Advance [[MediaTypeList]] to the next comma-separated borrowed [[MediaType]]
+/// with zero heap allocations.
+pub fn MediaTypeList.next(
+    mut list: MediaTypeList,
+) -> Option<Result<MediaType, MediaTypeError>> from { list } {
+    let bs: [u8] = list.rest
+    let n: u64 = bs.len()
+    let .Some((seg_start, seg_end, next_pos)) = next_list_segment(bs, 0u64, n) else {
+        list.rest = ""
+        return .None
+    }
+    let seg: view str = list.rest[seg_start..seg_end]
+    list.rest = list.rest[next_pos..n]
+    .Some(try MediaType.parse(seg))
+}
+
+/// Upper-bound size hint `(0, comma_count + 1)` matching `mediatype 0.23.0::MediaTypeList::size_hint`.
+pub fn MediaTypeList.size_hint(list: MediaTypeList) -> (u64, u64) {
+    let bs: [u8] = list.rest
+    let n: u64 = bs.len()
+    let p: u64 = 0u64
+    let commas: u64 = 0u64
+    while p < n {
+        let hit: u64 = std.bytes.find_byte(bs, p, n, 0x2Cu8)
+        if hit >= n {
+            break
+        }
+        commas += 1u64
+        p = hit + 1u64
+    }
+    (0u64, commas + 1u64)
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Semantic Equality & Hashing for `MediaType` & `MediaTypeView`
+// ---------------------------------------------------------------------------
+
+/// Returns `true` if `name` appears again in `params[after_pos..end]` (ASCII case-insensitive).
+priv fn param_name_appears_later(data: [u8], after_pos: u64, end: u64, name: [u8]) -> bool {
+    let it: ParamSpanIter = ParamSpanIter { pos: after_pos, end }
+    while it.next(data) is .Some(sp) {
+        if eq_bytes_icase(data[sp.name_start..sp.name_end], name) {
+            return true
+        }
+    }
+    false
+}
+
+/// Look up the LAST parameter value slice matching `name` in `data[start..end]`.
+priv fn find_last_param_span(data: [u8], start: u64, end: u64, name: [u8]) -> Option<ParamSpan> {
+    let it: ParamSpanIter = ParamSpanIter { pos: start, end }
+    let found: Option<ParamSpan> = .None
+    while it.next(data) is .Some(sp) {
+        if eq_bytes_icase(data[sp.name_start..sp.name_end], name) {
+            found = .Some(sp)
+        }
+    }
+    found
+}
+
+/// Zero-allocation semantic equality of two validated parameter slices
+/// (case-insensitive names, unquoted case-sensitive values, order-independent,
+/// last-value-wins on duplicate parameter names).
+priv fn eq_params_bytes(
+    a_data: [u8],
+    a_start: u64,
+    a_end: u64,
+    a_count: u64,
+    b_data: [u8],
+    b_start: u64,
+    b_end: u64,
+    b_count: u64,
+) -> bool {
+    if a_count == 0u64 && b_count == 0u64 {
+        return true
+    }
+    if a_count == 0u64 || b_count == 0u64 {
+        return false
+    }
+    // Fast path: 1 parameter each
+    if a_count == 1u64 && b_count == 1u64 {
+        let ita: ParamSpanIter = ParamSpanIter { pos: a_start, end: a_end }
+        let itb: ParamSpanIter = ParamSpanIter { pos: b_start, end: b_end }
+        let .Some(sa) = ita.next(a_data) else { return false }
+        let .Some(sb) = itb.next(b_data) else { return false }
+        return eq_bytes_icase(a_data[sa.name_start..sa.name_end], b_data[sb.name_start..sb.name_end])
+            && eq_value_bytes(a_data[sa.value_start..sa.value_end], b_data[sb.value_start..sb.value_end])
+    }
+
+    // General zero-alloc bijection over effective (last-value-wins) parameter entries
+    let ita: ParamSpanIter = ParamSpanIter { pos: a_start, end: a_end }
+    while ita.next(a_data) is .Some(sa) {
+        let ka: [u8] = a_data[sa.name_start..sa.name_end]
+        if param_name_appears_later(a_data, ita.pos, a_end, ka) {
+            continue
+        }
+        let .Some(sb) = find_last_param_span(b_data, b_start, b_end, ka) else {
+            return false
+        }
+        if !eq_value_bytes(a_data[sa.value_start..sa.value_end], b_data[sb.value_start..sb.value_end]) {
+            return false
+        }
+    }
+
+    let itb: ParamSpanIter = ParamSpanIter { pos: b_start, end: b_end }
+    while itb.next(b_data) is .Some(sb) {
+        let kb: [u8] = b_data[sb.name_start..sb.name_end]
+        if param_name_appears_later(b_data, itb.pos, b_end, kb) {
+            continue
+        }
+        if find_last_param_span(a_data, a_start, a_end, kb).is_none() {
+            return false
+        }
+    }
+    true
+}
+
+/// Zero-allocation order-independent, duplicate-aware semantic hash for media types.
+/// Guarantees `a == b => hash(a) == hash(b)` across `MediaType`, `MediaTypeView`, and `MediaTypeBuf`.
+@overflow(wrap)
+priv fn hash_media_type_parts(
+    ty: [u8],
+    subty: [u8],
+    has_suffix: bool,
+    suffix: [u8],
+    p_data: [u8],
+    p_start: u64,
+    p_end: u64,
+    p_count: u64,
+) -> u64 {
+    let h: u64 = std.hash.FNV_BASIS
+    h = hash_bytes_icase_from(h, ty)
+    h = fnv_mix(h, 0x2Fu64) // '/'
+    h = hash_bytes_icase_from(h, subty)
+    if has_suffix {
+        h = fnv_mix(h, 0x2Bu64) // '+'
+        h = hash_bytes_icase_from(h, suffix)
+    } else {
+        h = fnv_mix(h, 0u64)
+    }
+
+    if p_count == 0u64 {
+        return fnv_mix(h, 0u64)
+    }
+
+    let eff_count: u64 = 0u64
+    let sum_acc: u64 = 0u64
+    let xor_acc: u64 = 0u64
+    let it: ParamSpanIter = ParamSpanIter { pos: p_start, end: p_end }
+    while it.next(p_data) is .Some(sp) {
+        let k: [u8] = p_data[sp.name_start..sp.name_end]
+        if p_count > 1u64 && param_name_appears_later(p_data, it.pos, p_end, k) {
+            continue
+        }
+        let kh: u64 = hash_bytes_icase_from(std.hash.FNV_BASIS, k)
+        let vh: u64 = hash_value_bytes(p_data[sp.value_start..sp.value_end])
+        let ph: u64 = std.hash.mix64(kh ^ std.hash.mix64(vh ^ 0x517c_c1b7_2722_0a95u64))
+        sum_acc = sum_acc + ph
+        xor_acc = xor_acc ^ std.hash.mix64(ph ^ 0x9e37_79b9_7f4a_7c15u64)
+        eff_count += 1u64
+    }
+    h = fnv_mix(h, eff_count)
+    h = fnv_mix(h, sum_acc)
+    fnv_mix(h, xor_acc)
+}
+
+/// Zero-allocation semantic equality between two [[MediaTypeView]] instances over their inputs.
+pub fn MediaTypeView.eq_view(
+    a: MediaTypeView,
+    a_input: [u8],
+    b: MediaTypeView,
+    b_input: [u8],
+) -> bool {
+    if !eq_bytes_icase(a_input[a.ty_start()..a.ty_end()], b_input[b.ty_start()..b.ty_end()]) {
+        return false
+    }
+    if !eq_bytes_icase(a_input[a.subty_start()..a.subty_end()], b_input[b.subty_start()..b.subty_end()]) {
+        return false
+    }
+    if a.has_suffix() != b.has_suffix() {
+        return false
+    }
+    if a.has_suffix() {
+        if !eq_bytes_icase(a_input[a.suffix_start()..a.suffix_end()], b_input[b.suffix_start()..b.suffix_end()]) {
+            return false
+        }
+    }
+    eq_params_bytes(
+        a_input,
+        a.params_start(),
+        a.parsed_end,
+        a.param_count.to_u64(),
+        b_input,
+        b.params_start(),
+        b.parsed_end,
+        b.param_count.to_u64(),
+    )
+}
+
+/// Zero-allocation semantic hash for a [[MediaTypeView]] over its backing byte slice.
+pub fn MediaTypeView.hash_view(v: MediaTypeView, input: [u8]) -> u64 {
+    let sfx: [u8] = if v.has_suffix() { input[v.suffix_start()..v.suffix_end()] } else { input[0u64..0u64] }
+    hash_media_type_parts(
+        input[v.ty_start()..v.ty_end()],
+        input[v.subty_start()..v.subty_end()],
+        v.has_suffix(),
+        sfx,
+        input,
+        v.params_start(),
+        v.parsed_end,
+        v.param_count.to_u64(),
+    )
+}
+
+impl std.Eq for MediaType {
+    fn eq(a: Self, b: Self) -> bool {
+        if a.ty != b.ty || a.subty != b.subty {
+            return false
+        }
+        let sfx_eq: bool = match (a.suffix, b.suffix) {
+            (.None, .None) => true,
+            (.Some(sa), .Some(sb)) => sa == sb,
+            _ => false,
+        }
+        if !sfx_eq {
+            return false
+        }
+        let pa: [u8] = a.params_raw
+        let pb: [u8] = b.params_raw
+        eq_params_bytes(
+            pa,
+            0u64,
+            pa.len(),
+            a.num_params,
+            pb,
+            0u64,
+            pb.len(),
+            b.num_params,
+        )
+    }
+}
+
+impl std.Hash for MediaType {
+    fn hash(v: Self) -> u64 {
+        let has_sfx: bool = v.suffix.is_some()
+        let sfx_bytes: [u8] = match v.suffix {
+            .Some(sf) => sf.raw,
+            .None => "",
+        }
+        let pb: [u8] = v.params_raw
+        hash_media_type_parts(
+            v.ty.raw,
+            v.subty.raw,
+            has_sfx,
+            sfx_bytes,
+            pb,
+            0u64,
+            pb.len(),
+            v.num_params,
+        )
+    }
+}
+
+/// Keyed SipHash-1-3 over ASCII-lowercased bytes (zero heap allocations for names `<= 127` bytes).
+priv fn sip_hash_bytes_icase(data: [u8], key: std.crypto.SipKey) -> u64 {
+    let n: u64 = data.len()
+    if n <= 128u64 {
+        let buf: [u8; 128] = [0u8; 128]
+        copy_lower_bytes(data, 0u64, mut buf, 0u64, n)
+        return key.hash13(buf[0u64..n])
+    }
+    let tmp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        tmp.push_byte(ASCII_LOWER_LUT[data[i].to_u64()])
+        i += 1u64
+    }
+    key.hash13(tmp.view_of())
+}
+
+/// Keyed SipHash-1-3 over unquoted value bytes (zero heap allocations for values `<= 256` bytes).
+priv fn sip_hash_value_bytes(raw: [u8], key: std.crypto.SipKey) -> u64 {
+    let n: u64 = raw.len()
+    let q: bool = n >= 2u64 && raw[0u64] == 0x22u8 && raw[n - 1u64] == 0x22u8
+    if !q {
+        return key.hash13(raw)
+    }
+    let end: u64 = n - 1u64
+    if std.bytes.find_byte(raw, 1u64, end, 0x5Cu8) >= end {
+        return key.hash13(raw[1u64..end])
+    }
+    if n <= 256u64 {
+        let buf: [u8; 256] = [0u8; 256]
+        let written: u64 = unquote_bytes_into(raw, mut buf) catch {
+            FormatError.BufferTooSmall { .. } => 0u64,
+        }
+        return key.hash13(buf[0u64..written])
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - 1u64)
+    let c: UnquotedCursor = UnquotedCursor { pos: 1u64, end, unescape: true }
+    while unquoted_cursor_next(mut c, raw) is .Some(b) {
+        out.push_byte(b)
+    }
+    key.hash13(out.view_of())
+}
+
+/// Keyed SipHash-1-3 over a media type (case-insensitive, order-independent, last-value-wins).
+@overflow(wrap)
+priv fn sip_hash_media_type(mt: MediaType, key: std.crypto.SipKey) -> u64 {
+    let h_ty: u64 = sip_hash_bytes_icase(mt.ty.raw, key)
+    let h_sub: u64 = sip_hash_bytes_icase(mt.subty.raw, key)
+    let h_sfx: u64 = match mt.suffix {
+        .Some(sf) => sip_hash_bytes_icase(sf.raw, key) ^ 0xA5A5_A5A5_A5A5_A5A5u64,
+        .None => 0u64,
+    }
+    let base: [u8; 24] = [0u8; 24]
+    std.bytes.store_u64_le_slice(mut base, 0u64, h_ty)
+    std.bytes.store_u64_le_slice(mut base, 8u64, h_sub)
+    std.bytes.store_u64_le_slice(mut base, 16u64, h_sfx)
+    let h: u64 = key.hash13(base)
+    if mt.num_params == 0u64 {
+        return h
+    }
+    let pb: [u8] = mt.params_raw
+    let plen: u64 = pb.len()
+    let eff_count: u64 = 0u64
+    let sum_acc: u64 = 0u64
+    let xor_acc: u64 = 0u64
+    let it: ParamSpanIter = ParamSpanIter { pos: 0u64, end: plen }
+    while it.next(pb) is .Some(sp) {
+        let k: [u8] = pb[sp.name_start..sp.name_end]
+        if mt.num_params > 1u64 && param_name_appears_later(pb, it.pos, plen, k) {
+            continue
+        }
+        let kh: u64 = sip_hash_bytes_icase(k, key)
+        let vh: u64 = sip_hash_value_bytes(pb[sp.value_start..sp.value_end], key)
+        let pair: [u8; 16] = [0u8; 16]
+        std.bytes.store_u64_le_slice(mut pair, 0u64, kh)
+        std.bytes.store_u64_le_slice(mut pair, 8u64, vh)
+        let ph: u64 = key.hash13(pair)
+        sum_acc = sum_acc + ph
+        xor_acc = xor_acc ^ std.hash.mix64(ph ^ 0x9e37_79b9_7f4a_7c15u64)
+        eff_count += 1u64
+    }
+    let fin: [u8; 32] = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut fin, 0u64, h)
+    std.bytes.store_u64_le_slice(mut fin, 8u64, eff_count)
+    std.bytes.store_u64_le_slice(mut fin, 16u64, sum_acc)
+    std.bytes.store_u64_le_slice(mut fin, 24u64, xor_acc)
+    key.hash13(fin)
+}
+
+impl std.SipHash for Name {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        sip_hash_bytes_icase(x.raw, key)
+    }
+}
+
+impl std.SipHash for Value {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        sip_hash_value_bytes(x.raw, key)
+    }
+}
+
+impl std.SipHash for MediaType {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        sip_hash_media_type(x, key)
+    }
+}

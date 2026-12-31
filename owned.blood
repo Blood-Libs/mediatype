@@ -1,0 +1,617 @@
+/// Owned `MediaTypeBuf` (matching `mediatype 0.23.0::MediaTypeBuf`) plus
+/// parameter/component mutation helpers (`set_param`, `remove_params`,
+/// `clear_params`, `set_ty`, `set_subty`, `set_suffix`, `canonicalize`).
+namespace mediatype
+
+// ---------------------------------------------------------------------------
+// Owned `MediaTypeBuf`
+// ---------------------------------------------------------------------------
+
+/// Owned RFC 6838 / RFC 9110 MIME media type with pre-indexed component lengths
+/// and parameter spans.
+///
+/// Can be stored in `Vec`, `Map`, `std.SecureMap`, and `Set`. Comparisons (`Eq`)
+/// and `Hash` are ASCII case-insensitive on type, subtype, suffix, and parameter
+/// names, case-sensitive (unquoted) on parameter values, order-independent, and
+/// last-value-wins on duplicate parameter names — matching [[MediaType]] and
+/// `mediatype 0.23.0::MediaTypeBuf` identically.
+pub struct MediaTypeBuf {
+    priv data: str,
+    priv ty_len: u8,
+    priv subty_len: u8,
+    priv suffix_len: u8,
+    priv params_start: u64,
+    priv params: Vec<ParamSpan>,
+}
+
+/// Internal constructor from an already-validated `str` + [[MediaTypeView]].
+priv fn media_type_buf_from_view(raw: str, v: MediaTypeView) -> MediaTypeBuf {
+    let data: str = raw[v.start..v.parsed_end].clone()
+    let bs: [u8] = data
+    let params: Vec<ParamSpan> = Vec.with_capacity(v.param_count.to_u64())
+    let pstart: u64 = v.params_start() - v.start
+    if v.param_count > 0u32 {
+        let it: ParamSpanIter = ParamSpanIter { pos: pstart, end: bs.len() }
+        while it.next(bs) is .Some(sp) {
+            params.push(sp)
+        }
+    }
+    MediaTypeBuf {
+        data: move data,
+        ty_len: v.ty_len,
+        subty_len: v.subty_len,
+        suffix_len: v.suffix_len,
+        params_start: pstart,
+        params: move params,
+    }
+}
+
+/// Parse an owned [[MediaTypeBuf]] from `s` (matching `MediaTypeBuf::from_str`).
+///
+/// Trailing whitespace and a single trailing semicolon are stripped from `as_str()`,
+/// matching `mediatype 0.23.0`.
+pub fn MediaTypeBuf.parse(s: str) -> MediaTypeBuf fails { MediaTypeError } {
+    let bs: [u8] = s
+    let v: MediaTypeView = parse_bytes_range(bs, 0u64, bs.len())?
+    media_type_buf_from_view(s, v)
+}
+
+/// Construct a [[MediaTypeBuf]] from a top-level type and subtype.
+pub fn MediaTypeBuf.new(ty: Name, subty: Name) -> MediaTypeBuf {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ty.len() + 1u64 + subty.len())
+    b.push_str(ty.raw)
+    b.push_byte(0x2Fu8)
+    b.push_str(subty.raw)
+    let data: str = b.into_str_lossy()
+    let pstart: u64 = data.len()
+    MediaTypeBuf {
+        data: move data,
+        ty_len: ty.len().to_u8(),
+        subty_len: subty.len().to_u8(),
+        suffix_len: 0u8,
+        params_start: pstart,
+        params: [],
+    }
+}
+
+/// Construct a [[MediaTypeBuf]] from `ty`, `subty`, optional `suffix`, and parameter pairs.
+pub fn MediaTypeBuf.from_parts(
+    ty: Name,
+    subty: Name,
+    suffix: Option<Name>,
+    params: [Param],
+) -> MediaTypeBuf {
+    let cap: u64 = ty.len() + 1u64 + subty.len() + 32u64
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+    b.push_str(ty.raw)
+    b.push_byte(0x2Fu8)
+    b.push_str(subty.raw)
+    let sfx_len: u8 = match suffix {
+        .Some(sf) => {
+            b.push_byte(0x2Bu8)
+            b.push_str(sf.raw)
+            sf.len().to_u8()
+        },
+        .None => 0u8,
+    }
+    let pstart: u64 = b.len()
+    let pvec: Vec<ParamSpan> = Vec.with_capacity(params.len())
+    let i: u64 = 0u64
+    while i < params.len() {
+        let p: Param = params[i]
+        b.push_str("; ")
+        let ns: u64 = b.len()
+        b.push_str(p.name.raw)
+        let ne: u64 = b.len()
+        b.push_byte(0x3Du8)
+        let vs: u64 = b.len()
+        b.push_str(p.value.raw)
+        let ve: u64 = b.len()
+        let vbs: [u8] = p.value.raw
+        let quoted: bool = vbs.len() >= 2u64 && vbs[0u64] == 0x22u8
+        let has_esc: bool = quoted && std.bytes.find_byte(vbs, 1u64, vbs.len() - 1u64, 0x5Cu8) < vbs.len() - 1u64
+        pvec.push(ParamSpan {
+            name_start: ns,
+            name_end: ne,
+            value_start: vs,
+            value_end: ve,
+            quoted,
+            has_escapes: has_esc,
+        })
+        i += 1u64
+    }
+    let data: str = b.into_str_lossy()
+    MediaTypeBuf {
+        data: move data,
+        ty_len: ty.len().to_u8(),
+        subty_len: subty.len().to_u8(),
+        suffix_len: sfx_len,
+        params_start: pstart,
+        params: move pvec,
+    }
+}
+
+/// Convert a borrowed [[MediaType]] into an owned [[MediaTypeBuf]] (normalized `Display` layout).
+pub fn MediaType.to_owned(mt: MediaType) -> MediaTypeBuf {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(mt.parsed_len + mt.num_params * 2u64)
+    b.push_str(mt.ty.raw)
+    b.push_byte(0x2Fu8)
+    b.push_str(mt.subty.raw)
+    let sfx_len: u8 = match mt.suffix {
+        .Some(sf) => {
+            b.push_byte(0x2Bu8)
+            b.push_str(sf.raw)
+            sf.len().to_u8()
+        },
+        .None => 0u8,
+    }
+    let pstart: u64 = b.len()
+    let pvec: Vec<ParamSpan> = Vec.with_capacity(mt.num_params)
+    let it: ParamsIter = mt.params()
+    while it.next() is .Some(p) {
+        b.push_str("; ")
+        let ns: u64 = b.len()
+        b.push_str(p.name.raw)
+        let ne: u64 = b.len()
+        b.push_byte(0x3Du8)
+        let vs: u64 = b.len()
+        b.push_str(p.value.raw)
+        let ve: u64 = b.len()
+        let vbs: [u8] = p.value.raw
+        let quoted: bool = vbs.len() >= 2u64 && vbs[0u64] == 0x22u8
+        let has_esc: bool = quoted && std.bytes.find_byte(vbs, 1u64, vbs.len() - 1u64, 0x5Cu8) < vbs.len() - 1u64
+        pvec.push(ParamSpan {
+            name_start: ns,
+            name_end: ne,
+            value_start: vs,
+            value_end: ve,
+            quoted,
+            has_escapes: has_esc,
+        })
+    }
+    let data: str = b.into_str_lossy()
+    MediaTypeBuf {
+        data: move data,
+        ty_len: mt.ty.len().to_u8(),
+        subty_len: mt.subty.len().to_u8(),
+        suffix_len: sfx_len,
+        params_start: pstart,
+        params: move pvec,
+    }
+}
+
+/// Convert a borrowed [[MediaType]] into a canonicalized owned [[MediaTypeBuf]].
+pub fn MediaType.canonicalize(mt: MediaType) -> MediaTypeBuf {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(mt.parsed_len + mt.num_params * 2u64)
+    push_lower_bytes(mut b, mt.ty.raw)
+    b.push_byte(0x2Fu8)
+    push_lower_bytes(mut b, mt.subty.raw)
+    let sfx_len: u8 = match mt.suffix {
+        .Some(sf) => {
+            b.push_byte(0x2Bu8)
+            push_lower_bytes(mut b, sf.raw)
+            sf.len().to_u8()
+        },
+        .None => 0u8,
+    }
+    let pstart: u64 = b.len()
+    let pvec: Vec<ParamSpan> = Vec.with_capacity(mt.num_params)
+    let it: ParamsIter = mt.params()
+    while it.next() is .Some(p) {
+        b.push_str("; ")
+        let ns: u64 = b.len()
+        push_lower_bytes(mut b, p.name.raw)
+        let ne: u64 = b.len()
+        b.push_byte(0x3Du8)
+        let vs: u64 = b.len()
+        b.push_str(p.value.raw)
+        let ve: u64 = b.len()
+        let vbs: [u8] = p.value.raw
+        let quoted: bool = vbs.len() >= 2u64 && vbs[0u64] == 0x22u8
+        let has_esc: bool = quoted && std.bytes.find_byte(vbs, 1u64, vbs.len() - 1u64, 0x5Cu8) < vbs.len() - 1u64
+        pvec.push(ParamSpan {
+            name_start: ns,
+            name_end: ne,
+            value_start: vs,
+            value_end: ve,
+            quoted,
+            has_escapes: has_esc,
+        })
+    }
+    let data: str = b.into_str_lossy()
+    MediaTypeBuf {
+        data: move data,
+        ty_len: mt.ty.len().to_u8(),
+        subty_len: mt.subty.len().to_u8(),
+        suffix_len: sfx_len,
+        params_start: pstart,
+        params: move pvec,
+    }
+}
+
+/// Convert a borrowed [[MediaType]] into an owned [[MediaTypeBuf]].
+@inline(always)
+pub fn MediaTypeBuf.from_media_type(mt: MediaType) -> MediaTypeBuf {
+    mt.to_owned()
+}
+
+/// Borrow the underlying trimmed string (`as_str()` matching `mediatype 0.23.0`).
+@inline(always)
+pub fn MediaTypeBuf.as_str(b: MediaTypeBuf) -> view str from { b } {
+    b.data
+}
+
+/// Borrow the top-level type as a [[Name]].
+@inline(always)
+pub fn MediaTypeBuf.ty(b: MediaTypeBuf) -> Name from { b } {
+    Name { raw: b.data[0u64..b.ty_len.to_u64()] }
+}
+
+/// Borrow the subtype as a [[Name]].
+@inline(always)
+pub fn MediaTypeBuf.subty(b: MediaTypeBuf) -> Name from { b } {
+    let s: u64 = b.ty_len.to_u64() + 1u64
+    Name { raw: b.data[s..s + b.subty_len.to_u64()] }
+}
+
+/// Borrow the optional structured syntax suffix as `Option<Name>`.
+@inline(always)
+pub fn MediaTypeBuf.suffix(b: MediaTypeBuf) -> Option<Name> from { b } {
+    if b.suffix_len == 0u8 {
+        .None
+    } else {
+        let s: u64 = b.ty_len.to_u64() + 1u64 + b.subty_len.to_u64() + 1u64
+        .Some(Name { raw: b.data[s..s + b.suffix_len.to_u64()] })
+    }
+}
+
+/// Return a borrowed [[MediaType]] view of this [[MediaTypeBuf]] with zero heap allocations.
+@inline(always)
+pub fn MediaTypeBuf.to_ref(b: MediaTypeBuf) -> MediaType from { b } {
+    MediaType {
+        ty: b.ty(),
+        subty: b.subty(),
+        suffix: b.suffix(),
+        params_raw: b.data[b.params_start..b.data.len()],
+        parsed_len: b.data.len(),
+        num_params: b.params.len(),
+    }
+}
+
+/// Return a borrowed [[MediaType]] with all parameters stripped (zero heap allocations).
+@inline(always)
+pub fn MediaTypeBuf.essence(b: MediaTypeBuf) -> MediaType from { b } {
+    MediaType {
+        ty: b.ty(),
+        subty: b.subty(),
+        suffix: b.suffix(),
+        params_raw: "",
+        parsed_len: b.params_start,
+        num_params: 0u64,
+    }
+}
+
+/// Iterate over parameters of this [[MediaTypeBuf]] with zero heap allocations.
+@inline(always)
+pub fn MediaTypeBuf.params(b: MediaTypeBuf) -> ParamsIter from { b } {
+    ParamsIter { raw: b.data[b.params_start..b.data.len()], pos: 0u64 }
+}
+
+/// Return the number of parsed parameters on this [[MediaTypeBuf]].
+@inline(always)
+pub fn MediaTypeBuf.param_count(b: MediaTypeBuf) -> u64 {
+    b.params.len()
+}
+
+/// Get the LAST parameter value matching `name` (ASCII case-insensitive), or `.None`.
+pub fn MediaTypeBuf.get_param(b: MediaTypeBuf, name: Name) -> Option<Value> from { b } {
+    let n: u64 = b.params.len()
+    let bs: [u8] = b.data
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        let sp: ParamSpan = b.params[i]
+        if eq_bytes_icase(bs[sp.name_start..sp.name_end], name.raw) {
+            return .Some(Value { raw: b.data[sp.value_start..sp.value_end] })
+        }
+    }
+    .None
+}
+
+/// Convenience helper: get the LAST parameter value matching raw string `name`.
+@inline(always)
+pub fn MediaTypeBuf.get_param_str(b: MediaTypeBuf, name: str) -> Option<Value> from { b } {
+    b.get_param(Name { raw: name })
+}
+
+/// Return a canonicalized [[MediaTypeBuf]]: type, subtype, suffix, and parameter names
+/// are ASCII-lowercased, spacing is normalized to `"; name=value"`, and parameter values
+/// are preserved verbatim (matching `mediatype 0.23.0::MediaTypeBuf::canonicalize`).
+pub fn MediaTypeBuf.canonicalize(b: MediaTypeBuf) -> MediaTypeBuf {
+    b.to_ref().canonicalize()
+}
+
+/// Format [[MediaTypeBuf]] with normalized `"; name=value"` spacing (matching `Display`).
+pub fn MediaTypeBuf.to_str(b: MediaTypeBuf) -> str {
+    b.to_ref().to_str()
+}
+
+/// Compare [[MediaTypeBuf]] semantically against a borrowed [[MediaType]].
+pub fn MediaTypeBuf.eq_ref(b: MediaTypeBuf, other: MediaType) -> bool {
+    b.to_ref() == other
+}
+
+// ---------------------------------------------------------------------------
+// Mutation Operations (`WriteParams` Parity on `MediaTypeBuf`)
+// ---------------------------------------------------------------------------
+
+/// Rebuild `MediaTypeBuf` after modifying components or parameters.
+priv fn rebuild_buf(
+    ty: [u8],
+    subty: [u8],
+    has_suffix: bool,
+    suffix: [u8],
+    src_data: [u8],
+    keep: [ParamSpan],
+    append_name: Option<[u8]>,
+    append_val: Option<[u8]>,
+) -> MediaTypeBuf {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src_data.len() + 32u64)
+    out.push_bytes(ty)
+    out.push_byte(0x2Fu8)
+    out.push_bytes(subty)
+    let sfx_len: u8 = if has_suffix {
+        out.push_byte(0x2Bu8)
+        out.push_bytes(suffix)
+        suffix.len().to_u8()
+    } else {
+        0u8
+    }
+    let pstart: u64 = out.len()
+    let pvec: Vec<ParamSpan> = Vec.with_capacity(keep.len() + 1u64)
+    let i: u64 = 0u64
+    while i < keep.len() {
+        let sp: ParamSpan = keep[i]
+        out.push_str("; ")
+        let ns: u64 = out.len()
+        out.push_bytes(src_data[sp.name_start..sp.name_end])
+        let ne: u64 = out.len()
+        out.push_byte(0x3Du8)
+        let vs: u64 = out.len()
+        out.push_bytes(src_data[sp.value_start..sp.value_end])
+        let ve: u64 = out.len()
+        pvec.push(ParamSpan {
+            name_start: ns,
+            name_end: ne,
+            value_start: vs,
+            value_end: ve,
+            quoted: sp.quoted,
+            has_escapes: sp.has_escapes,
+        })
+        i += 1u64
+    }
+    match (append_name, append_val) {
+        (.Some(an), .Some(av)) => {
+            out.push_str("; ")
+            let ns: u64 = out.len()
+            out.push_bytes(an)
+            let ne: u64 = out.len()
+            out.push_byte(0x3Du8)
+            let vs: u64 = out.len()
+            out.push_bytes(av)
+            let ve: u64 = out.len()
+            let quoted: bool = av.len() >= 2u64 && av[0u64] == 0x22u8
+            let has_esc: bool = quoted && std.bytes.find_byte(av, 1u64, av.len() - 1u64, 0x5Cu8) < av.len() - 1u64
+            pvec.push(ParamSpan {
+                name_start: ns,
+                name_end: ne,
+                value_start: vs,
+                value_end: ve,
+                quoted,
+                has_escapes: has_esc,
+            })
+        },
+        _ => (),
+    }
+    let data: str = out.into_str_lossy()
+    MediaTypeBuf {
+        data: move data,
+        ty_len: ty.len().to_u8(),
+        subty_len: subty.len().to_u8(),
+        suffix_len: sfx_len,
+        params_start: pstart,
+        params: move pvec,
+    }
+}
+
+/// Set parameter `name=value`, removing all prior occurrences of `name`
+/// (ASCII case-insensitive) and appending `(name, value)` at the end,
+/// matching `mediatype 0.23.0::WriteParams::set_param`.
+pub fn MediaTypeBuf.set_param(mut b: MediaTypeBuf, name: Name, value: Value) {
+    let bs: [u8] = b.data
+    let keep: Vec<ParamSpan> = Vec.with_capacity(b.params.len())
+    let i: u64 = 0u64
+    while i < b.params.len() {
+        let sp: ParamSpan = b.params[i]
+        if !eq_bytes_icase(bs[sp.name_start..sp.name_end], name.raw) {
+            keep.push(sp)
+        }
+        i += 1u64
+    }
+    let ty_e: u64 = b.ty_len.to_u64()
+    let st_s: u64 = ty_e + 1u64
+    let st_e: u64 = st_s + b.subty_len.to_u64()
+    let has_sfx: bool = b.suffix_len > 0u8
+    let sf_s: u64 = if has_sfx { st_e + 1u64 } else { 0u64 }
+    let sf_e: u64 = if has_sfx { sf_s + b.suffix_len.to_u64() } else { 0u64 }
+    let next: MediaTypeBuf = rebuild_buf(
+        bs[0u64..ty_e],
+        bs[st_s..st_e],
+        has_sfx,
+        if has_sfx { bs[sf_s..sf_e] } else { bs[0u64..0u64] },
+        bs,
+        keep.view_of(),
+        .Some(name.raw),
+        .Some(value.raw),
+    )
+    b = move next
+}
+
+/// Remove all parameters whose name matches `name` (ASCII case-insensitive),
+/// matching `mediatype 0.23.0::WriteParams::remove_params`.
+pub fn MediaTypeBuf.remove_params(mut b: MediaTypeBuf, name: Name) {
+    let bs: [u8] = b.data
+    let keep: Vec<ParamSpan> = Vec.with_capacity(b.params.len())
+    let removed: bool = false
+    let i: u64 = 0u64
+    while i < b.params.len() {
+        let sp: ParamSpan = b.params[i]
+        if eq_bytes_icase(bs[sp.name_start..sp.name_end], name.raw) {
+            removed = true
+        } else {
+            keep.push(sp)
+        }
+        i += 1u64
+    }
+    if !removed {
+        return
+    }
+    let ty_e: u64 = b.ty_len.to_u64()
+    let st_s: u64 = ty_e + 1u64
+    let st_e: u64 = st_s + b.subty_len.to_u64()
+    let has_sfx: bool = b.suffix_len > 0u8
+    let sf_s: u64 = if has_sfx { st_e + 1u64 } else { 0u64 }
+    let sf_e: u64 = if has_sfx { sf_s + b.suffix_len.to_u64() } else { 0u64 }
+    let next: MediaTypeBuf = rebuild_buf(
+        bs[0u64..ty_e],
+        bs[st_s..st_e],
+        has_sfx,
+        if has_sfx { bs[sf_s..sf_e] } else { bs[0u64..0u64] },
+        bs,
+        keep.view_of(),
+        .None,
+        .None,
+    )
+    b = move next
+}
+
+/// Remove all parameters from this [[MediaTypeBuf]] (matching `WriteParams::clear_params`).
+pub fn MediaTypeBuf.clear_params(mut b: MediaTypeBuf) {
+    if b.params.is_empty() && b.params_start == b.data.len() {
+        return
+    }
+    let bs: [u8] = b.data
+    let ty_e: u64 = b.ty_len.to_u64()
+    let st_s: u64 = ty_e + 1u64
+    let st_e: u64 = st_s + b.subty_len.to_u64()
+    let has_sfx: bool = b.suffix_len > 0u8
+    let sf_s: u64 = if has_sfx { st_e + 1u64 } else { 0u64 }
+    let sf_e: u64 = if has_sfx { sf_s + b.suffix_len.to_u64() } else { 0u64 }
+    let next: MediaTypeBuf = rebuild_buf(
+        bs[0u64..ty_e],
+        bs[st_s..st_e],
+        has_sfx,
+        if has_sfx { bs[sf_s..sf_e] } else { bs[0u64..0u64] },
+        bs,
+        [],
+        .None,
+        .None,
+    )
+    b = move next
+}
+
+/// Replace the top-level type on this [[MediaTypeBuf]].
+pub fn MediaTypeBuf.set_ty(mut b: MediaTypeBuf, ty: Name) {
+    let bs: [u8] = b.data
+    let ty_e: u64 = b.ty_len.to_u64()
+    let st_s: u64 = ty_e + 1u64
+    let st_e: u64 = st_s + b.subty_len.to_u64()
+    let has_sfx: bool = b.suffix_len > 0u8
+    let sf_s: u64 = if has_sfx { st_e + 1u64 } else { 0u64 }
+    let sf_e: u64 = if has_sfx { sf_s + b.suffix_len.to_u64() } else { 0u64 }
+    let next: MediaTypeBuf = rebuild_buf(
+        ty.raw,
+        bs[st_s..st_e],
+        has_sfx,
+        if has_sfx { bs[sf_s..sf_e] } else { bs[0u64..0u64] },
+        bs,
+        b.params.view_of(),
+        .None,
+        .None,
+    )
+    b = move next
+}
+
+/// Replace the subtype on this [[MediaTypeBuf]].
+pub fn MediaTypeBuf.set_subty(mut b: MediaTypeBuf, subty: Name) {
+    let bs: [u8] = b.data
+    let ty_e: u64 = b.ty_len.to_u64()
+    let st_s: u64 = ty_e + 1u64
+    let st_e: u64 = st_s + b.subty_len.to_u64()
+    let has_sfx: bool = b.suffix_len > 0u8
+    let sf_s: u64 = if has_sfx { st_e + 1u64 } else { 0u64 }
+    let sf_e: u64 = if has_sfx { sf_s + b.suffix_len.to_u64() } else { 0u64 }
+    let next: MediaTypeBuf = rebuild_buf(
+        bs[0u64..ty_e],
+        subty.raw,
+        has_sfx,
+        if has_sfx { bs[sf_s..sf_e] } else { bs[0u64..0u64] },
+        bs,
+        b.params.view_of(),
+        .None,
+        .None,
+    )
+    b = move next
+}
+
+/// Replace or clear the structured syntax suffix on this [[MediaTypeBuf]].
+pub fn MediaTypeBuf.set_suffix(mut b: MediaTypeBuf, suffix: Option<Name>) {
+    let bs: [u8] = b.data
+    let ty_e: u64 = b.ty_len.to_u64()
+    let st_s: u64 = ty_e + 1u64
+    let st_e: u64 = st_s + b.subty_len.to_u64()
+    let has_sfx: bool = suffix.is_some()
+    let sfx_bytes: [u8] = match suffix {
+        .Some(sf) => sf.raw,
+        .None => "",
+    }
+    let next: MediaTypeBuf = rebuild_buf(
+        bs[0u64..ty_e],
+        bs[st_s..st_e],
+        has_sfx,
+        sfx_bytes,
+        bs,
+        b.params.view_of(),
+        .None,
+        .None,
+    )
+    b = move next
+}
+
+// ---------------------------------------------------------------------------
+// Traits for `MediaTypeBuf` (`Eq`, `Hash`, `Show`)
+// ---------------------------------------------------------------------------
+
+impl std.Eq for MediaTypeBuf {
+    fn eq(a: Self, b: Self) -> bool {
+        a.to_ref() == b.to_ref()
+    }
+}
+
+impl std.Hash for MediaTypeBuf {
+    fn hash(v: Self) -> u64 {
+        std.Hash.hash(v.to_ref())
+    }
+}
+
+impl std.SipHash for MediaTypeBuf {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        sip_hash_media_type(x.to_ref(), key)
+    }
+}
+
+impl std.Show for MediaTypeBuf {
+    fn show(x: Self, mut s: str) {
+        std.Show.show(x.to_ref(), mut s)
+    }
+}

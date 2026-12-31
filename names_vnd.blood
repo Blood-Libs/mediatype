@@ -1,0 +1,53 @@
+/// Common IANA vendor subtypes starting with `vnd.` (`mediatype 0.23.0::names::vnd`).
+namespace mediatype.names.vnd
+
+/// `vnd.adobe.photoshop`
+pub const ADOBE_PHOTOSHOP: str = "vnd.adobe.photoshop"
+/// `vnd.amazon.ebook`
+pub const AMAZON_EBOOK: str = "vnd.amazon.ebook"
+/// `vnd.api`
+pub const API: str = "vnd.api"
+/// `vnd.apple.installer`
+pub const APPLE_INSTALLER: str = "vnd.apple.installer"
+/// `vnd.apple.mpegurl`
+pub const APPLE_MPEGURL: str = "vnd.apple.mpegurl"
+/// `vnd.dart`
+pub const DART: str = "vnd.dart"
+/// `vnd.github`
+pub const GITHUB: str = "vnd.github"
+/// `vnd.google-earth.kml`
+pub const GOOGLE_EARTH_KML: str = "vnd.google-earth.kml"
+/// `vnd.google-earth.kmz`
+pub const GOOGLE_EARTH_KMZ: str = "vnd.google-earth.kmz"
+/// `vnd.microsoft.icon`
+pub const MICROSOFT_ICON: str = "vnd.microsoft.icon"
+/// `vnd.mozilla.xul`
+pub const MOZILLA_XUL: str = "vnd.mozilla.xul"
+/// `vnd.ms-excel`
+pub const MS_EXCEL: str = "vnd.ms-excel"
+/// `vnd.ms-fontobject`
+pub const MS_FONTOBJECT: str = "vnd.ms-fontobject"
+/// `vnd.ms-powerpoint`
+pub const MS_POWERPOINT: str = "vnd.ms-powerpoint"
+/// `vnd.oasis.opendocument.presentation`
+pub const OASIS_OPENDOCUMENT_PRESENTATION: str = "vnd.oasis.opendocument.presentation"
+/// `vnd.oasis.opendocument.spreadsheet`
+pub const OASIS_OPENDOCUMENT_SPREADSHEET: str = "vnd.oasis.opendocument.spreadsheet"
+/// `vnd.oasis.opendocument.text`
+pub const OASIS_OPENDOCUMENT_TEXT: str = "vnd.oasis.opendocument.text"
+/// `vnd.openstreetmap.data`
+pub const OPENSTREETMAP_DATA: str = "vnd.openstreetmap.data"
+/// `vnd.openxmlformats-officedocument.presentationml.presentation`
+pub const OPENXMLFORMATS_OFFICEDOCUMENT_PRESENTATIONML_PRESENTATION: str = "vnd.openxmlformats-officedocument.presentationml.presentation"
+/// `vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+pub const OPENXMLFORMATS_OFFICEDOCUMENT_SPREADSHEETML_SHEET: str = "vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+/// `vnd.openxmlformats-officedocument.wordprocessingml.document`
+pub const OPENXMLFORMATS_OFFICEDOCUMENT_WORDPROCESSINGML_DOCUMENT: str = "vnd.openxmlformats-officedocument.wordprocessingml.document"
+/// `vnd.rar`
+pub const RAR: str = "vnd.rar"
+/// `vnd.sqlite3`
+pub const SQLITE3: str = "vnd.sqlite3"
+/// `vnd.visio`
+pub const VISIO: str = "vnd.visio"
+/// `vnd.wap.wml`
+pub const WAP_WML: str = "vnd.wap.wml"

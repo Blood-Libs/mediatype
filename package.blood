@@ -1,0 +1,11 @@
+/// Pure Blood zero-allocation RFC 6838 / RFC 9110 MIME Media Type parser,
+/// canonicalizer, structured syntax suffix & parameter toolkit with semantic
+/// parity against `mediatype 0.23.0`.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "mediatype"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

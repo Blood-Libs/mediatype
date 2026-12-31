@@ -1,0 +1,63 @@
+/// Predefined IANA parameter value constants matching `mediatype 0.23.0::values` (all 29 constants).
+namespace mediatype.values
+
+/// `Big5`
+pub const BIG5: str = "Big5"
+/// `EUC-JP`
+pub const EUC_JP: str = "EUC-JP"
+/// `EUC-KR`
+pub const EUC_KR: str = "EUC-KR"
+/// `fixed`
+pub const FIXED: str = "fixed"
+/// `flowed`
+pub const FLOWED: str = "flowed"
+/// `GB2312`
+pub const GB2312: str = "GB2312"
+/// `ISO-2022-JP`
+pub const ISO_2022_JP: str = "ISO-2022-JP"
+/// `ISO-2022-JP-2`
+pub const ISO_2022_JP_2: str = "ISO-2022-JP-2"
+/// `ISO-2022-KR`
+pub const ISO_2022_KR: str = "ISO-2022-KR"
+/// `ISO-8859-1`
+pub const ISO_8859_1: str = "ISO-8859-1"
+/// `ISO-8859-10`
+pub const ISO_8859_10: str = "ISO-8859-10"
+/// `ISO-8859-2`
+pub const ISO_8859_2: str = "ISO-8859-2"
+/// `ISO-8859-3`
+pub const ISO_8859_3: str = "ISO-8859-3"
+/// `ISO-8859-4`
+pub const ISO_8859_4: str = "ISO-8859-4"
+/// `ISO-8859-5`
+pub const ISO_8859_5: str = "ISO-8859-5"
+/// `ISO-8859-6`
+pub const ISO_8859_6: str = "ISO-8859-6"
+/// `ISO-8859-6-E`
+pub const ISO_8859_6_E: str = "ISO-8859-6-E"
+/// `ISO-8859-6-I`
+pub const ISO_8859_6_I: str = "ISO-8859-6-I"
+/// `ISO-8859-7`
+pub const ISO_8859_7: str = "ISO-8859-7"
+/// `ISO-8859-8`
+pub const ISO_8859_8: str = "ISO-8859-8"
+/// `ISO-8859-8-E`
+pub const ISO_8859_8_E: str = "ISO-8859-8-E"
+/// `ISO-8859-8-I`
+pub const ISO_8859_8_I: str = "ISO-8859-8-I"
+/// `ISO-8859-9`
+pub const ISO_8859_9: str = "ISO-8859-9"
+/// `KOI8-R`
+pub const KOI8_R: str = "KOI8-R"
+/// `no`
+pub const NO: str = "no"
+/// `Shift_JIS`
+pub const SHIFT_JIS: str = "Shift_JIS"
+/// `US-ASCII`
+pub const US_ASCII: str = "US-ASCII"
+/// `UTF-8`
+pub const UTF_8: str = "UTF-8"
+/// `UTF-16`
+pub const UTF_16: str = "UTF-16"
+/// `yes`
+pub const YES: str = "yes"
