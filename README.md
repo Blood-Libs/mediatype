@@ -1,8 +1,18 @@
 # `mediatype` — Pure Blood Zero-Alloc RFC 6838 / RFC 9110 MIME Media Type Toolkit
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/mediatype@v0.1.0` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/mediatype/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/mediatype/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/mediatype@v0.1.0`
+> **Docs & Benchmarks:** [blood-libs.github.io/mediatype/](https://blood-libs.github.io/mediatype/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Web, HTTP & Wire Protocols
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 1.064 ms | 2.554 ms | **Blood 2.40× faster** |
+| WASM32 `Oz` gz | 7.4 KiB | 17.9 KiB | -59% |
+| Native ELF / RSS | 175.4 KiB / 2000 KiB | 317.3 KiB / 2540 KiB | -45% ELF |
+| LLVM Tests | 38/38 passed (0.84s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Clean-room, zero-allocation **RFC 6838 / RFC 9110 MIME Media Type** parser, canonicalizer,
 structured syntax `+suffix` & parameter toolkit, and HTTP `Accept` header `MediaTypeList`
