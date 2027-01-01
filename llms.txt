@@ -1,0 +1,31 @@
+# mediatype (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep RFC 6838 / RFC 9110 MIME Media Type parser, canonicalizer, structured +suffix & Accept-header toolkit: 24B Copy view, SIMD nibble LUT, @budget(max_heap_allocs: 0) & mediatype 0.23.0 parity
+
+- Version: v0.1.0
+- Package name: mediatype
+- Install: `blood pkg add github:Blood-Libs/mediatype@v0.1.0`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Web, HTTP & Email
+- Repository: https://github.com/Blood-Libs/mediatype
+- Docs: https://blood-libs.github.io/mediatype/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 1.064 ms vs Rust 2.554 ms (2.40x Rust/Blood)
+- WASM32: Blood 1.397 ms vs Rust 3.865 ms
+- Native ELF: Blood 175.4 KiB vs Rust 317.3 KiB (-45%)
+- Peak RSS: Blood 2000 KiB vs Rust 2540 KiB (-21%)
+
+## Modules (10 source files, 5098 LOC, 13 pub fn)
+- `consts.blood` (316 LOC, 0 pub fn, 59 pub types)
+- `format.blood` (297 LOC, 0 pub fn, 0 pub types)
+- `names.blood` (347 LOC, 0 pub fn, 160 pub types)
+- `names_vnd.blood` (53 LOC, 0 pub fn, 25 pub types)
+- `names_x.blood` (59 LOC, 0 pub fn, 28 pub types)
+- `owned.blood` (617 LOC, 0 pub fn, 1 pub types)
+- `parse.blood` (1231 LOC, 5 pub fn, 0 pub types)
+- `tables.blood` (376 LOC, 8 pub fn, 5 pub types)
+- `types.blood` (492 LOC, 0 pub fn, 12 pub types)
+- `values.blood` (63 LOC, 0 pub fn, 30 pub types)
